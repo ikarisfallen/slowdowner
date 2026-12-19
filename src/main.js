@@ -3,7 +3,7 @@ import { createMultiEngine } from './engines/multi.js';
 import { initDiag, diagEngineConfig, diagLatency, diagSingleStem, diagWatchContext, diagBackgroundLight, diagBackgroundConfig, diagBlendWhileLocked, diagBlendMode, diagNote } from './diag.js';
 import { DEFAULT_CONFIG, BACKGROUND_CONFIG, BLEND_CONFIG, BLEND_SLOW_BELOW } from './engines/signalsmith.js';
 import { Waveform, computePeaks, markerColor } from './waveform.js';
-import { scoreText, parseScore, barAtQ, makeSyncMap, withSyncPoint, chordAt, degreeLabel, formOnlyXml } from './score.js';
+import { scoreText, parseScore, barAtQ, makeSyncMap, withSyncPoint, chordAt, degreeLabel, formOnlyXml, withoutDegreeText } from './score.js';
 import { ScoreView } from './scoreview.js';
 import { createEqChain, EqGraph, normalizeEq, BUILTIN_PRESETS, EQ_TYPES, BAND_COLORS, hasGain, hasQ, cloneBands, defaultBands, F_MIN, F_MAX, Q_MIN, Q_MAX } from './eq.js';
 import * as db from './db.js';
@@ -1796,7 +1796,8 @@ async function loadScore(song) {
     if (!blob) { showScoreMsg('The sheet music isn’t on this device yet: connect Google Drive to fetch it.'); return; }
     const text = await scoreText(blob);
     const parsed = parseScore(text);
-    const ok = await ensureScoreView().load(text, parsed.lens);
+    // (degrees the file carries itself make way for the app's own row)
+    const ok = await ensureScoreView().load(parsed.chords.length ? withoutDegreeText(text) : text, parsed.lens);
     if (gen !== scoreGen || !ok) return;
     state.score = { parsed, map: null, text };
     showScoreMsg('');

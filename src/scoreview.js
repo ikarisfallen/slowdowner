@@ -83,6 +83,8 @@ export class ScoreView {
     R.PageBottomMargin = 1;
     R.PageLeftMargin = 1;
     R.PageRightMargin = 1;
+    // one line however long the piece (OSMD wraps a "single" line at 32767 px)
+    R.SheetMaximumWidth = 3e6;
     const osmd = this.osmd;
     await osmd.load(xmlText);
     if (token !== this._token || osmd !== this.osmd) return false;

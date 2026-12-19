@@ -180,6 +180,25 @@ export function degreeLabel(pc, chord) {
   return '';
 }
 
+// ---- degrees written into the file ---------------------------------------------
+// The Bassline Transcriber writes chord degrees into its MusicXML (a lyric under
+// each note, small text where the chord changes under a held note). This app
+// draws its own degree row (switchable), so those come out before drawing.
+const DEGREE_TEXT = /^(?:[♭♯#b]{0,2}\d{1,2})(?:\/[♭♯#b]{0,2}\d{1,2})*$/;
+export function withoutDegreeText(text) {
+  const doc = new DOMParser().parseFromString(text, 'application/xml');
+  let n = 0;
+  for (const ly of doc.querySelectorAll('note > lyric')) {
+    const t = [...ly.querySelectorAll('text')].map((e) => e.textContent.trim()).join('');
+    if (DEGREE_TEXT.test(t)) { ly.remove(); n++; }
+  }
+  for (const w of doc.querySelectorAll('direction > direction-type > words')) {
+    const dir = w.parentElement.parentElement;
+    if (DEGREE_TEXT.test(w.textContent.trim()) && dir.querySelectorAll('direction-type > *').length === 1) { dir.remove(); n++; }
+  }
+  return n ? new XMLSerializer().serializeToString(doc) : text;
+}
+
 // ---- the empty form ------------------------------------------------------------
 // The same score with its notes taken out: the same bars, repeats, endings,
 // rehearsal marks and chord symbols (each at its beat, held there by invisible
