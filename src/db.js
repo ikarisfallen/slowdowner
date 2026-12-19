@@ -93,6 +93,43 @@ export function setTrackBlob(songId, trackId, blob) {
   });
 }
 
+// Sheet music: the file itself is kept locally on the song (`scoreBlob`, not
+// synced through the manifest); its name, Drive id and sync points live in
+// settings.score, which syncs with the other settings.
+// Cache/replace the score file (no updatedAt bump: settings.score carries the change).
+export function setScoreBlob(songId, blob) {
+  return tx('songs', 'readwrite', async (s) => {
+    const song = await reqP(s.get(songId));
+    if (!song) return;
+    song.scoreBlob = blob || null;
+    s.put(song);
+  });
+}
+
+// Record the score's Drive file id after upload (reads the latest settings so
+// sync points edited meanwhile aren't lost).
+export function setScoreDriveId(songId, fileId) {
+  return tx('songs', 'readwrite', async (s) => {
+    const song = await reqP(s.get(songId));
+    if (!song?.settings?.score) return;
+    song.settings = { ...song.settings, score: { ...song.settings.score, driveFileId: fileId } };
+    song.updatedAt = Date.now();
+    s.put(song);
+  });
+}
+
+// Save the score's sync points (only those: the Drive id may have been set
+// by an upload meanwhile).
+export function setScoreSync(songId, sync) {
+  return tx('songs', 'readwrite', async (s) => {
+    const song = await reqP(s.get(songId));
+    if (!song?.settings?.score) return;
+    song.settings = { ...song.settings, score: { ...song.settings.score, sync } };
+    song.updatedAt = Date.now();
+    s.put(song);
+  });
+}
+
 export function getSongByDriveBase(base) {
   return getSongs().then((rows) => rows.find((s) => s.driveBase && s.driveBase === base) || null);
 }

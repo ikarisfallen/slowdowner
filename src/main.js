@@ -3,6 +3,8 @@ import { createMultiEngine } from './engines/multi.js';
 import { initDiag, diagEngineConfig, diagLatency, diagSingleStem, diagWatchContext, diagBackgroundLight, diagBackgroundConfig, diagBlendWhileLocked, diagBlendMode, diagNote } from './diag.js';
 import { DEFAULT_CONFIG, BACKGROUND_CONFIG, BLEND_CONFIG, BLEND_SLOW_BELOW } from './engines/signalsmith.js';
 import { Waveform, computePeaks, markerColor } from './waveform.js';
+import { scoreText, parseScore, barAtQ, makeSyncMap, withSyncPoint } from './score.js';
+import { ScoreView } from './scoreview.js';
 import { createEqChain, EqGraph, normalizeEq, BUILTIN_PRESETS, EQ_TYPES, BAND_COLORS, hasGain, hasQ, cloneBands, defaultBands, F_MIN, F_MAX, Q_MIN, Q_MAX } from './eq.js';
 import * as db from './db.js';
 import * as drive from './drive.js';
@@ -143,6 +145,11 @@ const state = {
   eqSel: 2,
   eqPresets: loadEqPresets(),
   eqExpanded: false,
+  // Sheet music: { parsed, map } for the open song (null = none / not loaded),
+  // sync mode, and the bar (in playing order) picked for syncing
+  score: null,
+  scoreSync: false,
+  scoreSel: null,
 };
 
 let wave;
@@ -249,6 +256,22 @@ function render() {
       <button class="libbtn" data-open-library title="Open library">${ICON_LIBRARY}<span>Library</span></button>
     </div>
     <div class="wavewrap"><canvas class="wave" id="wave"></canvas><div class="waveloading hidden" id="waveLoading"><span class="spin">⟳</span> <span id="waveLoadingText">Loading…</span></div></div>
+    <div class="scorewrap hidden" id="scoreWrap">
+      <div class="scorestrip" id="scoreStrip"></div>
+      <div class="scoremsg muted hidden" id="scoreMsg"></div>
+      <div class="scorebar">
+        <span class="mono scorebarno" id="scoreBarNo"></span>
+        <span class="muted scorestatus" id="scoreStatus"></span>
+        <span style="flex:1"></span>
+        <button class="chip" id="scoreSyncBtn" title="Line the sheet music up with the recording">Sync</button>
+      </div>
+      <div class="scoresync hidden" id="scoreSyncTools">
+        <button class="btn primary scoreset" id="scoreSet" title="Pin the picked bar's first beat to the playhead (B)">Bar 1 starts now</button>
+        <button class="btn" id="scoreUnpin" title="Remove the picked bar's sync point">Unpin</button>
+        <button class="btn ghost" id="scoreClear" title="Remove all sync points">Clear</button>
+      </div>
+      <div class="scoresynchint muted hidden" id="scoreSyncHint">Play the song and press the button on the first beat of each bar (a slower speed makes it easier), or pause right on a bar's first beat and press it. Tap a bar in the music to pick it. Bar lines show on the waveform while syncing.</div>
+    </div>
     <div class="wavetools">
       <span class="wavetools-l">
         <button class="btn zoombtn" id="zoomIn" title="Zoom in" aria-label="Zoom in">${ICON_ZOOM_IN}</button>
@@ -276,6 +299,14 @@ function render() {
     </div>
 
     <div id="trackMix" class="trackmix hidden"></div>
+
+    <div class="control scorectl">
+      <span class="muted scorectl-label">Sheet music</span>
+      <span class="scorename" id="scoreName"></span>
+      <span style="flex:1"></span>
+      <label class="btn scoreadd" id="scoreAddBtn" title="Add a MusicXML file (.mxl or .musicxml, e.g. exported from MuseScore)"><span id="scoreAddLabel">Add…</span><input type="file" id="scoreFile" hidden /></label>
+      <button class="btn ghost hidden" id="scoreRemove">Remove</button>
+    </div>
 
     <div class="control" style="margin-top:2px">
       <button class="disclosure" id="markersToggle"><span id="markersChev">▸</span> <span id="markersToggleLabel">Show markers (0)</span></button>
@@ -744,6 +775,7 @@ async function loadSong(song, { autoplay = false } = {}) {
   updatePlayhead(state.engine.getPosition()); // 0, or marker 1 when the default loop starts there
   setMediaMetadata(song);
   hideWaveLoading();
+  loadScore(song); // sheet music, if any (drawn in the background)
 
   if (autoplay) togglePlay();
 }
@@ -769,6 +801,7 @@ function updatePlayhead(pos) {
   wave.setState({ position: pos });
   $('#curTime').textContent = fmt(pos);
   updateDeleteCurrentBtn();
+  if (state.score) updateScoreCursor(state.playing ? heardPosition() : pos);
 }
 function updateZoomReadout() {
   const z = wave ? wave.zoom : 1;
@@ -1508,6 +1541,297 @@ function clampMarkerLoop() {
   updateMarkerLoopReadout();
 }
 
+// ---------- sheet music ----------
+// A MusicXML score per song (settings.score = { name, ext, driveFileId, sync }),
+// lined up with the recording by sync points [{ q, t }]: q = quarter notes
+// into the score in playing order, t = song seconds. The file itself is kept
+// locally on the song and uploaded to Drive next to the audio.
+let scoreView = null;
+let scoreGen = 0;
+let scoreBarShown = '';
+const scoreCfg = () => state.song?.settings?.score || null;
+
+function ensureScoreView() {
+  if (!scoreView) scoreView = new ScoreView($('#scoreStrip'), { onTap: onScoreTap });
+  return scoreView;
+}
+
+async function ensureScoreBlob(song) {
+  if (song.scoreBlob) return song.scoreBlob;
+  const id = song.settings?.score?.driveFileId;
+  if (id && drive.isConnected()) {
+    const blob = await drive.downloadFile(id);
+    await db.setScoreBlob(song.id, blob);
+    song.scoreBlob = blob;
+    return blob;
+  }
+  return null;
+}
+
+function showScoreMsg(text) {
+  const m = $('#scoreMsg');
+  m.textContent = text || '';
+  m.classList.toggle('hidden', !text);
+}
+
+async function loadScore(song) {
+  const gen = ++scoreGen;
+  state.score = null;
+  state.scoreSync = false;
+  state.scoreSel = null;
+  scoreBarShown = '';
+  scoreView?.clear();
+  showScoreMsg('');
+  syncScoreUI();
+  if (!song?.settings?.score) return;
+  $('#scoreWrap').classList.remove('hidden'); // laid out before drawing (the view measures it)
+  showScoreMsg('Loading sheet music…');
+  try {
+    const blob = await ensureScoreBlob(song);
+    if (gen !== scoreGen) return;
+    if (!blob) { showScoreMsg('The sheet music isn’t on this device yet: connect Google Drive to fetch it.'); return; }
+    const text = await scoreText(blob);
+    const parsed = parseScore(text);
+    await ensureScoreView().load(text, parsed.lens);
+    if (gen !== scoreGen) return;
+    state.score = { parsed, map: null };
+    showScoreMsg('');
+    rebuildScoreMap();
+  } catch (e) {
+    console.error('Sheet music failed:', e);
+    if (gen === scoreGen) showScoreMsg(`Couldn’t show the sheet music: ${e.message}`);
+  }
+  if (gen !== scoreGen) return;
+  syncScoreUI();
+  updateScoreCursor(state.engine ? state.engine.getPosition() : 0);
+}
+
+// Tempo used when only one bar is pinned: the detected beats, else the
+// score's tempo marking, else 120.
+function scoreSecPerQ() {
+  const bpm = state.metro?.bpm || state.score?.parsed.tempo || 120;
+  return 60 / bpm;
+}
+
+function rebuildScoreMap() {
+  if (!state.score) return;
+  state.score.map = makeSyncMap(scoreCfg()?.sync, scoreSecPerQ());
+  const P = scoreCfg()?.sync || [];
+  scoreView?.setPins(state.score.parsed.bars.filter((b) => P.some((p) => Math.abs(p.q - b.startQ) < 1e-6)).map((b) => b.m));
+  updateWaveBars();
+}
+
+const ordinal = (n) => `${n}${n === 2 ? 'nd' : n === 3 ? 'rd' : 'th'}`;
+const barName = (b) => `Bar ${b.label}${b.pass > 1 ? ` (${ordinal(b.pass)} time)` : ''}`;
+
+function updateScoreCursor(pos) {
+  const sc = state.score;
+  if (!sc || !scoreView?.ready) return;
+  let label = '';
+  if (sc.map) {
+    const q = sc.map.timeToQ(pos);
+    if (q >= -1e-6 && q < sc.parsed.totalQ) {
+      const b = sc.parsed.bars[barAtQ(sc.parsed, q)];
+      scoreView.setCursor(b.m, q - b.startQ, true);
+      label = barName(b);
+    } else {
+      scoreView.setCursor(null);
+    }
+  }
+  if (label !== scoreBarShown) { scoreBarShown = label; $('#scoreBarNo').textContent = label; }
+}
+
+// The bars as lines on the waveform while syncing (pinned bars brighter).
+function updateWaveBars() {
+  const sc = state.score;
+  if (!wave) return;
+  wave.setState({ hideMarkers: !!(sc && state.scoreSync) }); // syncing: bar lines only
+  if (!sc?.map || !state.scoreSync) { wave.setState({ bars: [] }); return; }
+  const P = scoreCfg()?.sync || [];
+  const dur = state.buffer?.duration || Infinity;
+  const bars = [];
+  for (const b of sc.parsed.bars) {
+    const t = sc.map.qToTime(b.startQ);
+    if (t < 0 || t > dur) continue;
+    bars.push({ t, label: b.label, pin: P.some((p) => Math.abs(p.q - b.startQ) < 1e-6) });
+  }
+  wave.setState({ bars });
+}
+
+// Which time through a repeated bar: the one nearest the playhead.
+function scoreOccurrence(m) {
+  const sc = state.score;
+  const occ = [];
+  sc.parsed.bars.forEach((b, i) => { if (b.m === m) occ.push(i); });
+  if (!occ.length) return null;
+  if (!sc.map || occ.length === 1 || !state.engine) return occ[0];
+  const now = state.engine.getPosition();
+  return occ.reduce((best, i) => (Math.abs(sc.map.qToTime(sc.parsed.bars[i].startQ) - now) < Math.abs(sc.map.qToTime(sc.parsed.bars[best].startQ) - now) ? i : best), occ[0]);
+}
+
+function onScoreTap({ m }) {
+  const sc = state.score;
+  if (!sc) return;
+  const i = scoreOccurrence(m);
+  if (i == null) return;
+  if (state.scoreSync) { state.scoreSel = i; syncScoreUI(); return; }
+  if (!sc.map) { toast('Line the music up with the recording first: tap Sync'); return; }
+  const dur = state.buffer?.duration || 0;
+  const t = Math.max(0, Math.min(dur, sc.map.qToTime(sc.parsed.bars[i].startQ)));
+  state.engine?.seek(t);
+  updatePlayhead(t);
+}
+
+function toggleScoreSync(force) {
+  if (!state.score) return;
+  state.scoreSync = force ?? !state.scoreSync;
+  if (state.scoreSync && state.scoreSel == null) {
+    const sc = state.score;
+    const q = sc.map && state.engine ? sc.map.timeToQ(state.engine.getPosition()) : 0;
+    state.scoreSel = q > 0 && q < sc.parsed.totalQ ? barAtQ(sc.parsed, q) : 0;
+  }
+  syncScoreUI();
+}
+
+// Pin the picked bar's first beat to the playhead (the heard position while
+// playing, nudged onto a detected beat when one is very close), then pick the
+// next bar so you can keep tapping along.
+function scoreSetBar() {
+  const sc = state.score;
+  if (!sc || !state.scoreSync || state.scoreSel == null || !state.engine) return;
+  let t = state.playing ? heardPosition() : state.engine.getPosition();
+  const B = state.metro?.beats;
+  if (B?.length) {
+    let lo = 0, hi = B.length - 1;
+    while (lo < hi) { const mid = (lo + hi) >> 1; if (B[mid] < t) lo = mid + 1; else hi = mid; }
+    const near = [B[lo], B[lo - 1]].filter((x) => x != null).sort((a, b) => Math.abs(a - t) - Math.abs(b - t))[0];
+    if (near != null && Math.abs(near - t) < 0.06) t = near;
+  }
+  const b = sc.parsed.bars[state.scoreSel];
+  setScoreSync(withSyncPoint(scoreCfg()?.sync, b.startQ, Math.max(0, t)));
+  if (state.scoreSel < sc.parsed.bars.length - 1) state.scoreSel++;
+  syncScoreUI();
+}
+
+function scoreUnpin() {
+  const sc = state.score;
+  if (!sc || state.scoreSel == null) return;
+  const q = sc.parsed.bars[state.scoreSel].startQ;
+  setScoreSync((scoreCfg()?.sync || []).filter((p) => Math.abs(p.q - q) > 1e-6));
+  syncScoreUI();
+}
+
+function scoreClear() {
+  if (!(scoreCfg()?.sync || []).length) return;
+  if (!confirm('Remove all the sync points for this sheet music?')) return;
+  setScoreSync([]);
+  syncScoreUI();
+}
+
+let scorePersistTimer;
+function setScoreSync(points) {
+  const song = state.song;
+  if (!song?.settings?.score) return;
+  song.settings = { ...song.settings, score: { ...song.settings.score, sync: points } };
+  rebuildScoreMap();
+  updateScoreCursor(state.engine ? (state.playing ? heardPosition() : state.engine.getPosition()) : 0);
+  clearTimeout(scorePersistTimer);
+  const id = song.id;
+  scorePersistTimer = setTimeout(() => db.setScoreSync(id, points).then(schedulePush), 600);
+}
+
+function syncScoreUI() {
+  const cfg = scoreCfg();
+  const sc = state.score;
+  $('#scoreWrap').classList.toggle('hidden', !cfg);
+  $('#scoreName').textContent = cfg ? cfg.name : '';
+  $('#scoreAddLabel').textContent = cfg ? 'Replace…' : 'Add…';
+  $('#scoreRemove').classList.toggle('hidden', !cfg);
+  const syncing = !!(sc && state.scoreSync);
+  const btn = $('#scoreSyncBtn');
+  btn.textContent = syncing ? 'Done' : 'Sync';
+  btn.classList.toggle('on', syncing);
+  btn.disabled = !sc;
+  $('#scoreSyncTools').classList.toggle('hidden', !syncing);
+  $('#scoreSyncHint').classList.toggle('hidden', !syncing);
+  const P = cfg?.sync || [];
+  $('#scoreStatus').textContent = sc && !P.length && !syncing ? 'Not lined up with the recording yet' : '';
+  if (syncing) {
+    const b = sc.parsed.bars[state.scoreSel];
+    $('#scoreSet').textContent = b ? `${barName(b)} starts now` : 'Pick a bar';
+    $('#scoreSet').disabled = !b;
+    $('#scoreUnpin').disabled = !b || !P.some((p) => Math.abs(p.q - b.startQ) < 1e-6);
+    $('#scoreClear').disabled = !P.length;
+    scoreView?.setSelected(b ? b.m : null);
+  } else {
+    scoreView?.setSelected(null);
+  }
+  updateWaveBars();
+}
+
+async function attachScore(file) {
+  const song = state.song;
+  if (!song) return;
+  let blob, parsed;
+  try {
+    blob = new Blob([await file.arrayBuffer()], { type: file.type || 'application/octet-stream' });
+    parsed = parseScore(await scoreText(blob));
+  } catch (e) {
+    toast(`Couldn’t read that file: ${e.message}`);
+    return;
+  }
+  const head = new Uint8Array(await blob.slice(0, 2).arrayBuffer());
+  const old = song.settings?.score;
+  const cfg = {
+    name: file.name.replace(/\.(mxl|musicxml|xml)$/i, ''),
+    ext: head[0] === 0x50 && head[1] === 0x4b ? 'mxl' : 'musicxml',
+    driveFileId: null,
+    sync: old?.sync || [], // a corrected version of the same score keeps its sync
+  };
+  if (old?.driveFileId && drive.isConnected()) drive.deleteFile(old.driveFileId);
+  await db.setScoreBlob(song.id, blob);
+  await db.updateSongSettings(song.id, { score: cfg });
+  song.scoreBlob = blob;
+  song.settings = { ...song.settings, score: cfg };
+  schedulePush();
+  toast(`Sheet music added (${parsed.measures} bars)`);
+  await loadScore(song);
+  if (state.score && !cfg.sync.length) toggleScoreSync(true);
+}
+
+async function removeScore() {
+  const song = state.song;
+  const cfg = song?.settings?.score;
+  if (!cfg) return;
+  if (!confirm('Remove the sheet music from this song? Its sync points go too.')) return;
+  if (cfg.driveFileId && drive.isConnected()) drive.deleteFile(cfg.driveFileId);
+  await db.setScoreBlob(song.id, null);
+  await db.updateSongSettings(song.id, { score: null });
+  song.scoreBlob = null;
+  song.settings = { ...song.settings, score: null };
+  schedulePush();
+  await loadScore(song);
+}
+
+// After a sync: pick up sheet music or sync points changed on another device.
+async function refreshScoreFromDb() {
+  const song = state.song;
+  if (!song) return;
+  const fresh = await db.getSong(song.id);
+  if (!fresh || state.song !== song) return;
+  const a = song.settings?.score || null, b = fresh.settings?.score || null;
+  if (JSON.stringify(a) === JSON.stringify(b)) return;
+  const fileChanged = (a?.driveFileId || null) !== (b?.driveFileId || null) && !(a && !a.driveFileId && b?.driveFileId); // (not just our own upload finishing)
+  song.settings = { ...song.settings, score: b };
+  if (fileChanged || !a !== !b) {
+    song.scoreBlob = fresh.scoreBlob || null;
+    if (!state.scoreSync) loadScore(song);
+  } else if (!state.scoreSync) {
+    rebuildScoreMap();
+    syncScoreUI();
+  }
+}
+
 // ---------- library ----------
 async function importFiles(files) {
   ensureAudio();
@@ -1610,10 +1934,13 @@ async function applyManifest(manifest) {
     if ((e.updatedAt || 0) > (local.updatedAt || 0)) {
       // Names/tracks come from the Drive filenames (set during the folder scan);
       // the manifest only carries settings/loops/markers/duration.
+      const rs = e.settings?.score, ls = local.settings?.score;
+      const sameScore = !!(rs && ls && rs.driveFileId && rs.driveFileId === ls.driveFileId);
       await db.putSongRaw({
         ...local, duration: e.duration || local.duration,
         updatedAt: e.updatedAt, settings: e.settings || local.settings || {},
         markers: e.markers || [],
+        scoreBlob: sameScore ? local.scoreBlob || null : null, // replaced elsewhere: fetch the new one
       });
       await db.replaceLoops(local.id, e.loops || []);
     }
@@ -1735,6 +2062,7 @@ async function syncNow({ quiet = false } = {}) {
     if (remote) await applyManifest(remote); // loops/settings
     await drive.writeManifest(await buildManifest());
     await renderSongList();
+    refreshScoreFromDb();
     autoOpenLast(); // a freshly-synced song may be the last one you had open
     lastSyncAt = Date.now();
     updateSyncStatus('Synced ' + new Date().toLocaleTimeString());
@@ -1780,6 +2108,20 @@ async function uploadPending() {
         await db.setSongDrive(s.id, fileId);
       } catch (e) {
         console.error('Upload failed for', s.name, e);
+        if (drive.isQuotaError(e)) { outOfSpace = true; throw e; }
+      }
+    }
+    // sheet music (not an audio file, so the folder scan never mistakes it for a song)
+    const sc = s.settings?.score;
+    if (sc && !sc.driveFileId && s.scoreBlob) {
+      const mxl = sc.ext === 'mxl';
+      try {
+        const fileId = await drive.uploadFile(`${s.name} (sheet music).${mxl ? 'mxl' : 'musicxml'}`, s.scoreBlob,
+          mxl ? 'application/vnd.recordare.musicxml' : 'application/vnd.recordare.musicxml+xml');
+        await db.setScoreDriveId(s.id, fileId);
+        if (state.song?.id === s.id && state.song.settings?.score) state.song.settings.score = { ...state.song.settings.score, driveFileId: fileId };
+      } catch (e) {
+        console.error('Upload failed for the sheet music of', s.name, e);
         if (drive.isQuotaError(e)) { outOfSpace = true; throw e; }
       }
     }
@@ -2090,6 +2432,15 @@ function wireShell() {
   };
   $('#loopToggle').onclick = () => toggleLoop();
 
+  // sheet music
+  const scoreFile = $('#scoreFile');
+  scoreFile.addEventListener('change', () => { if (scoreFile.files[0]) attachScore(scoreFile.files[0]); scoreFile.value = ''; });
+  $('#scoreRemove').onclick = () => removeScore();
+  $('#scoreSyncBtn').onclick = () => toggleScoreSync();
+  $('#scoreSet').onclick = () => scoreSetBar();
+  $('#scoreUnpin').onclick = () => scoreUnpin();
+  $('#scoreClear').onclick = () => scoreClear();
+
   $('#addMarker').onclick = () => addMarker();
   $('#prevMarker').onclick = () => markerNav(-1);
   $('#nextMarker').onclick = () => markerNav(1);
@@ -2160,6 +2511,7 @@ function wireShell() {
     else if (e.key.toLowerCase() === 'm') addMarker();
     else if (e.key === ',') markerNav(-1);
     else if (e.key === '.') markerNav(1);
+    else if (e.key.toLowerCase() === 'b' && state.scoreSync) scoreSetBar();
     else if (e.code === 'Home') { if (state.engine) { state.engine.seek(0); updatePlayhead(0); } }
   });
 
@@ -2216,6 +2568,7 @@ if (import.meta.env.DEV) {
     toggleLoop,
     loadSong,
     importFiles,
+    attachScore,
     buildManifest,
     applyManifest,
     db,

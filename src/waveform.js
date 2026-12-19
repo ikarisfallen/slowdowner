@@ -46,6 +46,8 @@ export class Waveform {
     this.savedLoops = [];
     this.markers = [];
     this.beats = []; // detected beat times (s), drawn as small ticks along the bottom
+    this.bars = []; // sheet music bar lines while syncing: { t, label, pin }
+    this.hideMarkers = false;
     this.zoom = 1; // 1 = whole song; >1 = zoomed in
     this.viewStart = 0; // left edge of the view, in seconds
     this._drag = null;
@@ -80,7 +82,7 @@ export class Waveform {
     this.viewStart = 0;
     this.draw();
   }
-  setState({ position, loop, savedLoops, markers, beats }) {
+  setState({ position, loop, savedLoops, markers, beats, bars, hideMarkers }) {
     if (position != null) {
       this.position = position;
       this._follow(); // keep the playhead in view when zoomed
@@ -89,6 +91,8 @@ export class Waveform {
     if (savedLoops) this.savedLoops = savedLoops;
     if (markers !== undefined) this.markers = markers || [];
     if (beats !== undefined) this.beats = beats || [];
+    if (bars !== undefined) this.bars = bars || [];
+    if (hideMarkers !== undefined) this.hideMarkers = hideMarkers; // (sheet music sync mode)
     this.draw();
   }
 
@@ -245,7 +249,7 @@ export class Waveform {
     c.font = '700 12px system-ui, -apple-system, "Segoe UI", sans-serif';
     c.textBaseline = 'top';
     let lastLabelRight = -Infinity;
-    this.markers.forEach((m, i) => {
+    if (!this.hideMarkers) this.markers.forEach((m, i) => {
       if (m < vStart || m > vEnd) return;
       const x = this._timeToX(m);
       const color = markerColor(i);
@@ -266,6 +270,38 @@ export class Waveform {
       lastLabelRight = lx + tw;
     });
     c.restore();
+
+    // sheet music bar lines (while syncing): pinned bars solid, the bars in
+    // between faint and thinned to every 2nd / 4th / ... bar when they'd crowd
+    // together; numbers along the bottom, skipped when they'd collide
+    if (this.bars.length) {
+      c.save();
+      c.font = '600 10px system-ui, -apple-system, "Segoe UI", sans-serif';
+      c.textBaseline = 'bottom';
+      const Bs = this.bars;
+      const pxPerBar = Bs.length > 1 ? ((Bs[Bs.length - 1].t - Bs[0].t) / (Bs.length - 1) / (vEnd - vStart)) * w : w;
+      let step = 1;
+      while (pxPerBar * step < 8 && step < 64) step *= 2;
+      let lastRight = -Infinity;
+      for (let k = 0; k < Bs.length; k++) {
+        const b = Bs[k];
+        if (b.t < vStart || b.t > vEnd) continue;
+        if (!b.pin && k % step) continue;
+        const x = Math.round(this._timeToX(b.t)) + 0.5;
+        c.strokeStyle = b.pin ? 'rgba(255, 209, 102, 0.95)' : 'rgba(255, 209, 102, 0.35)';
+        c.lineWidth = b.pin ? 1.5 : 1;
+        c.beginPath();
+        c.moveTo(x, 0);
+        c.lineTo(x, h);
+        c.stroke();
+        const tw = c.measureText(b.label).width;
+        if (x + 3 < lastRight + 6) continue;
+        c.fillStyle = b.pin ? '#ffd166' : 'rgba(255, 209, 102, 0.7)';
+        c.fillText(b.label, x + 3, h - 7);
+        lastRight = x + 3 + tw;
+      }
+      c.restore();
+    }
 
     // beat ticks along the bottom, all alike (no "beat 1": the beat can shift).
     // When they'd crowd together, show every 2nd / 4th / ... until you zoom in.

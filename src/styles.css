@@ -324,3 +324,30 @@ kbd { background: var(--panel-2); border: 1px solid var(--line); border-bottom-w
 .metrooffset .seg-btn { min-width: 34px; min-height: 38px; padding: 0; }
 .metrooffset .seg-btn:disabled { opacity: 0.35; }
 .metrooffset.dim { opacity: 0.4; }
+
+/* Sheet music: a strip under the waveform (one long line of music that scrolls
+   sideways), our own cursor / picked-bar / sync-pin layer on top of it */
+.scorewrap { margin-top: 8px; }
+.scorestrip { position: relative; overflow-x: auto; overflow-y: hidden; background: var(--panel-2);
+  border: 1px solid var(--line); border-radius: 12px; min-height: 40px; touch-action: pan-x;
+  scrollbar-width: thin; }
+.score-inner { position: relative; width: max-content; min-width: 100%; }
+.score-sheet svg { display: block; }
+.score-overlay { position: absolute; inset: 0; pointer-events: none; }
+.score-cursor { position: absolute; left: 0; width: 2px; margin-left: -1px; background: #ff5b6e;
+  box-shadow: 0 0 6px rgba(255, 91, 110, 0.7); border-radius: 1px; will-change: transform; }
+.score-sel { position: absolute; background: rgba(91, 140, 255, 0.2); border: 1px solid rgba(91, 140, 255, 0.7); border-radius: 4px; }
+.score-pin { position: absolute; width: 0; height: 0; margin-left: -5px; border-left: 5px solid transparent;
+  border-right: 5px solid transparent; border-top: 8px solid #ffd166; }
+.score-cursor.hidden, .score-sel.hidden { display: none; }
+.scoremsg { font-size: 13px; padding: 6px 2px 0; }
+.scorebar { display: flex; align-items: center; gap: 8px; margin-top: 6px; min-height: 38px; }
+.scorebarno { font-size: 13px; }
+.scorestatus { font-size: 12px; }
+.scoresync { display: flex; gap: 8px; margin-top: 6px; }
+.scoresync .scoreset { flex: 1; min-height: var(--tap); }
+.scoresynchint { font-size: 12px; margin-top: 6px; }
+.scorectl { display: flex; align-items: center; gap: 8px; margin-top: 10px; }
+.scorectl-label { font-size: 13px; white-space: nowrap; }
+.scorename { font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.scoreadd { cursor: pointer; }
