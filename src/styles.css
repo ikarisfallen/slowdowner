@@ -158,7 +158,14 @@ input[type="range"] { width: 100%; height: 34px; accent-color: var(--accent); }
 
 /* Track mix (stems) */
 .trackmix { margin-top: 14px; border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; background: var(--panel-2); }
-.trackmix-head { font-size: 12px; text-transform: uppercase; letter-spacing: 0.8px; margin-bottom: 6px; }
+.trackmix-head { display: flex; align-items: baseline; gap: 6px; width: 100%; min-height: 32px; padding: 0; margin-bottom: 6px;
+  background: none; border: 0; color: var(--muted); font: inherit; text-align: left; cursor: pointer; }
+.trackmix-title { font-size: 12px; text-transform: uppercase; letter-spacing: 0.8px; flex: none; }
+.trackchev { flex: none; width: 10px; }
+.tracksum { font-size: 13px; color: var(--text); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.trackmix.closed { padding-top: 4px; padding-bottom: 4px; }
+.trackmix.closed .trackmix-head { margin-bottom: 0; align-items: center; }
+.trackmix.closed .trackgroup { display: none; }
 .trackrow { display: flex; align-items: center; gap: 10px; padding: 4px 0; }
 .trackrow .mutebtn { min-height: 38px; min-width: 42px; padding: 6px 8px; justify-content: center; font-size: 16px; }
 .trackrow .tname { min-width: 72px; flex: 0 0 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

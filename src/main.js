@@ -877,6 +877,19 @@ function syncControls() {
 }
 
 // ---------- track mix (stems) ----------
+// Folds away to one line: "Tracks — No Bass (110%), Bass (150%, Muted)".
+// Open or closed is remembered on this device.
+let tracksOpen = localStorage.getItem('tracksOpen') === '1';
+const trackSummary = () => state.tracks.map((t) => `${t.name} (${Math.round(t.volume * 100)}%${t.muted ? ', Muted' : ''})`).join(', ');
+function syncTrackHead() {
+  const box = $('#trackMix');
+  if (!box || box.classList.contains('hidden')) return;
+  box.classList.toggle('closed', !tracksOpen);
+  box.querySelector('.trackchev').textContent = tracksOpen ? '▾' : '▸';
+  const sum = box.querySelector('.tracksum');
+  sum.textContent = tracksOpen ? '' : `— ${trackSummary()}`;
+  sum.title = trackSummary();
+}
 function renderTrackMix() {
   const box = $('#trackMix');
   if (!box) return;
@@ -886,7 +899,12 @@ function renderTrackMix() {
     return;
   }
   box.classList.remove('hidden');
-  box.innerHTML = `<div class="trackmix-head muted">Tracks</div>`;
+  box.innerHTML = `<button class="trackmix-head" aria-label="Show or hide the tracks"><span class="trackchev">▸</span> <span class="trackmix-title">Tracks</span> <span class="tracksum"></span></button>`;
+  box.querySelector('.trackmix-head').onclick = () => {
+    tracksOpen = !tracksOpen;
+    try { localStorage.setItem('tracksOpen', tracksOpen ? '1' : '0'); } catch {}
+    syncTrackHead();
+  };
   state.tracks.forEach((t, i) => {
     const group = el(`
       <div class="trackgroup">
@@ -922,6 +940,7 @@ function renderTrackMix() {
 
     box.appendChild(group);
   });
+  syncTrackHead();
 }
 
 // ---------- EQ UI ----------
@@ -1112,6 +1131,7 @@ function persistEq() {
 
 let trackMixTimer;
 function persistTrackMix() {
+  syncTrackHead();
   if (!state.song) return;
   clearTimeout(trackMixTimer);
   trackMixTimer = setTimeout(() => {
