@@ -35,6 +35,7 @@ export class ScoreView {
     this.top = 0;
     this.bottom = 0;
     this._userScrollAt = 0;
+    this._token = 0;
     this._ourScroll = false;
 
     host.addEventListener('scroll', () => {
@@ -57,8 +58,11 @@ export class ScoreView {
   }
 
   // Draw the score. lenQ: each written bar's length in quarter notes.
+  // Resolves false when cleared (or loaded again) before it finished.
   async load(xmlText, lenQ) {
+    const token = ++this._token;
     const { OpenSheetMusicDisplay } = await loadLib();
+    if (token !== this._token) return false;
     this.sheet.innerHTML = '';
     this.osmd = new OpenSheetMusicDisplay(this.sheet, {
       autoResize: false,
@@ -79,10 +83,13 @@ export class ScoreView {
     R.PageBottomMargin = 1;
     R.PageLeftMargin = 1;
     R.PageRightMargin = 1;
-    await this.osmd.load(xmlText);
+    const osmd = this.osmd;
+    await osmd.load(xmlText);
+    if (token !== this._token || osmd !== this.osmd) return false;
     this.osmd.zoom = matchMedia('(max-width: 600px)').matches ? 0.75 : 0.9;
     this.osmd.render();
     this._measure(lenQ);
+    return true;
   }
 
   // Bar positions (px, relative to .score-inner) from OSMD's layout, in OSMD
@@ -279,6 +286,7 @@ export class ScoreView {
   }
 
   clear() {
+    this._token = (this._token || 0) + 1; // (a load still running gives up)
     this.osmd?.clear?.();
     this.osmd = null;
     this.sheet.innerHTML = '';

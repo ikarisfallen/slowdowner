@@ -118,17 +118,18 @@ export function setScoreDriveId(songId, fileId) {
   });
 }
 
-// Save the score's sync points (only those: the Drive id may have been set
-// by an upload meanwhile).
-export function setScoreSync(songId, sync) {
+// Change some of the score's settings (only those: the Drive id may have been
+// set by an upload meanwhile).
+export function patchScore(songId, patch) {
   return tx('songs', 'readwrite', async (s) => {
     const song = await reqP(s.get(songId));
     if (!song?.settings?.score) return;
-    song.settings = { ...song.settings, score: { ...song.settings.score, sync } };
+    song.settings = { ...song.settings, score: { ...song.settings.score, ...patch } };
     song.updatedAt = Date.now();
     s.put(song);
   });
 }
+export const setScoreSync = (songId, sync) => patchScore(songId, { sync });
 
 export function getSongByDriveBase(base) {
   return getSongs().then((rows) => rows.find((s) => s.driveBase && s.driveBase === base) || null);

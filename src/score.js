@@ -180,6 +180,83 @@ export function degreeLabel(pc, chord) {
   return '';
 }
 
+// ---- the empty form ------------------------------------------------------------
+// The same score with its notes taken out: the same bars, repeats, endings,
+// rehearsal marks and chord symbols (each at its beat, held there by invisible
+// rests), one part, one staff. Drawn for the choruses after the score's own.
+const REST_VALUES = [[4, 'whole', 0], [3, 'half', 1], [2, 'half', 0], [1.5, 'quarter', 1], [1, 'quarter', 0],
+  [0.75, 'eighth', 1], [0.5, 'eighth', 0], [0.375, '16th', 1], [0.25, '16th', 0], [0.125, '32nd', 0]];
+export function formOnlyXml(text) {
+  const doc = new DOMParser().parseFromString(text, 'application/xml');
+  const parts = [...doc.querySelectorAll('part')];
+  const keep = parts.find((p) => p.querySelector('harmony')) || parts[0];
+  if (!keep) throw new Error('No music found in this file');
+  for (const p of parts) if (p !== keep) p.remove();
+  const id = keep.getAttribute('id');
+  doc.querySelectorAll('part-list > score-part').forEach((sp) => { if (sp.getAttribute('id') !== id) sp.remove(); });
+  doc.querySelectorAll('part-list > part-group').forEach((g) => g.remove());
+  const make = (name, textContent) => { const e = doc.createElement(name); if (textContent != null) e.textContent = String(textContent); return e; };
+  const addRests = (meas, units, divisions) => {
+    while (units > 1e-9) {
+      const v = REST_VALUES.find(([q]) => { const u = q * divisions; return Number.isInteger(u) && u <= units; });
+      const u = v ? v[0] * divisions : units;
+      const n = make('note');
+      n.setAttribute('print-object', 'no');
+      n.append(make('rest'), make('duration', u), make('voice', 1), make('type', v ? v[1] : 'quarter'));
+      if (v?.[2]) n.append(make('dot'));
+      meas.append(n);
+      units -= u;
+    }
+  };
+  let divisions = 1, beats = 4, beatType = 4;
+  for (const meas of keep.querySelectorAll(':scope > measure')) {
+    let pos = 0, maxPos = 0;
+    const lead = [], tail = [], marks = [];
+    for (const el of [...meas.children]) {
+      const dur = () => +(el.querySelector('duration')?.textContent || 0);
+      switch (el.nodeName) {
+        case 'attributes': {
+          const d = el.querySelector('divisions');
+          if (d) divisions = +d.textContent || 1;
+          const b = el.querySelector('time > beats'), bt = el.querySelector('time > beat-type');
+          if (b && bt) { beats = parseInt(b.textContent, 10) || 4; beatType = +bt.textContent || 4; }
+          el.querySelectorAll('staves, staff-details').forEach((x) => x.remove());
+          el.querySelectorAll('clef').forEach((c, k) => (k ? c.remove() : c.removeAttribute('number')));
+          el.querySelectorAll('key, time').forEach((x) => x.removeAttribute('number'));
+          lead.push(el);
+          break;
+        }
+        case 'harmony': {
+          const off = el.querySelector(':scope > offset');
+          marks.push({ pos: Math.max(0, pos + (off ? +off.textContent || 0 : 0)), el });
+          off?.remove();
+          el.querySelector(':scope > staff')?.remove();
+          break;
+        }
+        case 'direction':
+          if (el.querySelector('rehearsal')) { el.querySelector(':scope > staff')?.remove(); el.querySelector(':scope > offset')?.remove(); marks.push({ pos, el }); }
+          break;
+        case 'barline': (el.getAttribute('location') === 'left' ? lead : tail).push(el); break;
+        case 'note': if (!el.querySelector('chord') && !el.querySelector('grace')) { pos += dur(); maxPos = Math.max(maxPos, pos); } break;
+        case 'backup': pos -= dur(); break;
+        case 'forward': pos += dur(); maxPos = Math.max(maxPos, pos); break;
+      }
+    }
+    const nominal = (beats * 4 * divisions) / beatType;
+    const len = maxPos > 0 ? Math.min(maxPos, nominal * 2) : nominal; // (as parseScore measures bars)
+    meas.replaceChildren(...lead);
+    let cur = 0;
+    for (const mk of marks.sort((a, b) => a.pos - b.pos)) {
+      const p = Math.min(mk.pos, len);
+      if (p > cur) { addRests(meas, p - cur, divisions); cur = p; }
+      meas.append(mk.el);
+    }
+    if (len > cur) addRests(meas, len - cur, divisions);
+    meas.append(...tail);
+  }
+  return new XMLSerializer().serializeToString(doc);
+}
+
 // ---- parsing -----------------------------------------------------------------
 // { title, bars: [{ m, label, startQ, lenQ, beats, beatType, pass }], totalQ,
 //   tempo (quarter notes per minute, or null), measures (written bar count),

@@ -3,7 +3,7 @@ import { createMultiEngine } from './engines/multi.js';
 import { initDiag, diagEngineConfig, diagLatency, diagSingleStem, diagWatchContext, diagBackgroundLight, diagBackgroundConfig, diagBlendWhileLocked, diagBlendMode, diagNote } from './diag.js';
 import { DEFAULT_CONFIG, BACKGROUND_CONFIG, BLEND_CONFIG, BLEND_SLOW_BELOW } from './engines/signalsmith.js';
 import { Waveform, computePeaks, markerColor } from './waveform.js';
-import { scoreText, parseScore, barAtQ, makeSyncMap, withSyncPoint, chordAt, degreeLabel } from './score.js';
+import { scoreText, parseScore, barAtQ, makeSyncMap, withSyncPoint, chordAt, degreeLabel, formOnlyXml } from './score.js';
 import { ScoreView } from './scoreview.js';
 import { createEqChain, EqGraph, normalizeEq, BUILTIN_PRESETS, EQ_TYPES, BAND_COLORS, hasGain, hasQ, cloneBands, defaultBands, F_MIN, F_MAX, Q_MIN, Q_MAX } from './eq.js';
 import * as db from './db.js';
@@ -263,6 +263,7 @@ function render() {
     <div class="wavewrap"><canvas class="wave" id="wave"></canvas><div class="waveloading hidden" id="waveLoading"><span class="spin">⟳</span> <span id="waveLoadingText">Loading…</span></div></div>
     <div class="scorewrap hidden" id="scoreWrap">
       <div class="scorestrip" id="scoreStrip"></div>
+      <div class="scorestrip offstage" id="formStrip"></div>
       <div class="scoremsg muted hidden" id="scoreMsg"></div>
       <div class="scorebar">
         <span class="mono scorebarno" id="scoreBarNo"></span>
@@ -313,6 +314,7 @@ function render() {
       <label class="btn scoreadd" id="scoreAddBtn" title="Add a MusicXML file (.mxl or .musicxml, e.g. exported from MuseScore)"><span id="scoreAddLabel">Add…</span><input type="file" id="scoreFile" hidden /></label>
       <button class="btn ghost hidden" id="scoreRemove">Remove</button>
     </div>
+    <label class="scoreopt hidden" id="scoreFormOpt"><input type="checkbox" id="scoreForm" /> Keep the form going to the end of the track (empty bars with the chords)</label>
     <label class="scoreopt hidden" id="scoreDegOpt"><input type="checkbox" id="scoreDeg" /> Chord degrees under the notes (notes outside the chord greyed)</label>
 
     <div class="control" style="margin-top:2px">
@@ -1326,9 +1328,10 @@ function updateLoopReadout() {
   if (!state.loopOn) {
     r.textContent = 'Loop off';
   } else if (barLoopMode() && state.draftLoop) {
-    const B = state.score.parsed.bars, a = B[state.barLoopFrom], b = B[Math.min(B.length - 1, state.barLoopFrom + state.barSpan - 1)];
+    const a = tBar(state.barLoopFrom), b = tBar(Math.min(tBarCount() - 1, state.barLoopFrom + state.barSpan - 1));
     const nm = (x) => `${x.label}${x.pass > 1 ? '′' : ''}`;
-    r.textContent = `${a === b ? `Loop bar ${nm(a)}` : `Loop bars ${nm(a)}–${nm(b)}`}  (${fmtMs(state.draftLoop.end - state.draftLoop.start)})`;
+    const ch = multiChorus() ? ` · ch. ${a.chorus + 1}${b.chorus !== a.chorus ? `–${b.chorus + 1}` : ''}` : '';
+    r.textContent = `${a.i === b.i ? `Loop bar ${nm(a)}` : `Loop bars ${nm(a)}–${nm(b)}`}${ch}  (${fmtMs(state.draftLoop.end - state.draftLoop.start)})`;
   } else if (state.markerLoopActive && state.draftLoop && state.markers.length >= state.span + 1) {
     const i = state.markerWinIdx, sp = state.span;
     r.textContent = `Loop M${i + 1} → M${i + sp + 1}  (${fmtMs(state.draftLoop.end - state.draftLoop.start)})`;
@@ -1475,7 +1478,7 @@ function renderMarkers() {
 
 // ---------- loop between markers ----------
 function spanMax() {
-  return barLoopMode() ? state.score.parsed.bars.length : Math.max(1, state.markers.length - 1);
+  return barLoopMode() ? tBarCount() : Math.max(1, state.markers.length - 1);
 }
 function setSpan(n) {
   if (barLoopMode()) {
@@ -1570,18 +1573,45 @@ function clampMarkerLoop() {
   updateMarkerLoopReadout();
 }
 
+// ---------- sheet music: bars along the track ----------
+// The score's own pass is chorus 1 (with its notes). With "keep the form
+// going" (on unless switched off), the same form follows again and again to
+// the end of the track: choruses 2, 3 … with the same bars and chord symbols
+// but no notes. Bars are numbered along the track: i = chorus × (bars per
+// chorus, in playing order) + bar.
+const MAX_CHORUSES = 200;
+const formOn = () => scoreCfg()?.form !== false;
+function tBar(i) {
+  const P = state.score.parsed, n = P.bars.length, k = Math.floor(i / n), b = P.bars[i - k * n];
+  return { ...b, i, chorus: k, startQ: k * P.totalQ + b.startQ };
+}
+function tBarCount() {
+  const sc = state.score, n = sc.parsed.bars.length;
+  if (!formOn() || !sc.map || !state.buffer) return n;
+  const k = Math.ceil(sc.map.timeToQ(state.buffer.duration) / sc.parsed.totalQ - 1e-6);
+  return Math.max(1, Math.min(MAX_CHORUSES, k)) * n;
+}
+// The track bar at q (≥ 0), or -1 past the last one.
+function tBarAtQ(q) {
+  const P = state.score.parsed, n = P.bars.length, k = Math.floor(q / P.totalQ);
+  const i = k * n + barAtQ(P, q - k * P.totalQ);
+  return i < tBarCount() ? i : -1;
+}
+const multiChorus = () => tBarCount() > state.score.parsed.bars.length;
+
 // ---------- loop bars of the sheet music ----------
 function barLoopMode() {
   return !!(state.barLoopOn && state.score?.map);
 }
-// The loop's bars (playing order) and times, from a first bar.
+// The loop's bars (along the track) and times, from a first bar.
 function barLoopRange(from) {
-  const sc = state.score, B = sc.parsed.bars, n = B.length;
+  const sc = state.score, n = tBarCount();
   from = Math.max(0, Math.min(n - 1, from));
   const to = Math.min(n - 1, from + state.barSpan - 1);
+  const a = tBar(from), b = tBar(to);
   const dur = state.buffer?.duration || 0;
   const clampT = (t) => Math.max(0, Math.min(dur, t));
-  return { from, to, start: clampT(sc.map.qToTime(B[from].startQ)), end: clampT(sc.map.qToTime(B[to].startQ + B[to].lenQ)) };
+  return { from, to, start: clampT(sc.map.qToTime(a.startQ)), end: clampT(sc.map.qToTime(b.startQ + b.lenQ)) };
 }
 function applyBarLoop({ from, seekToStart = true } = {}) {
   if (!barLoopMode()) return;
@@ -1601,14 +1631,15 @@ function applyBarLoop({ from, seekToStart = true } = {}) {
 }
 // Loop from the bar at the playhead (moved back if the loop would run off the end).
 function barLoopStart() {
-  const sc = state.score, n = sc.parsed.bars.length;
+  const sc = state.score, n = tBarCount();
   const q = sc.map.timeToQ(state.engine ? state.engine.getPosition() : 0);
-  const i = q <= 0 ? 0 : q >= sc.parsed.totalQ ? n - 1 : barAtQ(sc.parsed, q);
+  let i = q <= 0 ? 0 : tBarAtQ(q);
+  if (i < 0) i = n - 1;
   applyBarLoop({ from: Math.max(0, Math.min(i, n - state.barSpan)), seekToStart: false });
 }
 // ◀ / ▶: on to the next (previous) group of bars.
 function barLoopStep(dir) {
-  const n = state.score.parsed.bars.length;
+  const n = tBarCount();
   const from = Math.max(0, Math.min(n - state.barSpan, state.barLoopFrom + dir * state.barSpan));
   applyBarLoop({ from: Math.max(0, from) });
 }
@@ -1625,28 +1656,99 @@ function toggleBarLoop(force) {
   updateSpanSelect();
   syncScoreUI();
 }
-// Shade the looped bars in the music.
+// Shade the looped bars of the chorus on show.
 function showBarLoop(reveal = false) {
-  if (!scoreView?.ready) return;
-  const on = barLoopMode() && state.loopOn;
-  const B = state.score?.parsed.bars || [];
-  const ms = on ? B.slice(state.barLoopFrom, state.barLoopFrom + state.barSpan).map((b) => b.m) : [];
-  scoreView.setLoop(ms, reveal);
+  if (!state.score) return;
+  const ms = [];
+  if (barLoopMode() && state.loopOn) {
+    const end = Math.min(tBarCount(), state.barLoopFrom + state.barSpan);
+    for (let i = state.barLoopFrom; i < end; i++) { const b = tBar(i); if (b.chorus === shownChorus) ms.push(b.m); }
+  }
+  for (const v of [scoreView, formView]) if (v?.ready) v.setLoop(v === activeView() ? ms : [], reveal);
 }
 
 // ---------- sheet music ----------
-// A MusicXML score per song (settings.score = { name, ext, driveFileId, sync }),
-// lined up with the recording by sync points [{ q, t }]: q = quarter notes
-// into the score in playing order, t = song seconds. The file itself is kept
-// locally on the song and uploaded to Drive next to the audio.
-let scoreView = null;
+// A MusicXML score per song (settings.score = { name, ext, driveFileId, sync,
+// form }), lined up with the recording by sync points [{ q, t }]: q = quarter
+// notes along the track's bars (above), t = song seconds. The file itself is
+// kept locally on the song and uploaded to Drive next to the audio.
+let scoreView = null; // the score with its notes (chorus 1)
+let formView = null; // the empty form (choruses 2, 3 …)
+let shownChorus = 0;
+let shownForm = false;
 let scoreGen = 0;
 let scoreBarShown = '';
 const scoreCfg = () => state.song?.settings?.score || null;
+const activeView = () => (shownForm ? formView : scoreView);
 
 function ensureScoreView() {
-  if (!scoreView) scoreView = new ScoreView($('#scoreStrip'), { onTap: onScoreTap });
+  if (!scoreView) scoreView = new ScoreView($('#scoreStrip'), { onTap: (hit) => onScoreTap(hit, false) });
   return scoreView;
+}
+function ensureFormView() {
+  if (!formView) formView = new ScoreView($('#formStrip'), { onTap: (hit) => onScoreTap(hit, true) });
+  return formView;
+}
+
+// Draw the empty form (once, when it's on).
+async function ensureFormLoaded() {
+  const sc = state.score;
+  if (!sc || !formOn() || sc.formLoading || formView?.ready) return;
+  sc.formLoading = true;
+  let ok = false;
+  try {
+    ok = await ensureFormView().load(formOnlyXml(sc.text), sc.parsed.lens);
+  } catch (e) {
+    console.error('The empty form failed:', e);
+  }
+  if (state.score !== sc) return;
+  sc.formLoading = false;
+  if (!ok) return;
+  fitStrips();
+  updateScoreCursor(scorePos());
+}
+
+// The two strips stay the same height, so nothing below jumps when they swap.
+function fitStrips() {
+  const a = $('#scoreStrip'), b = $('#formStrip');
+  a.style.minHeight = b.style.minHeight = '';
+  const h = Math.max(a.offsetHeight, formView?.ready ? b.offsetHeight : 0);
+  a.style.minHeight = b.style.minHeight = `${h}px`;
+}
+
+// Show chorus k: chorus 1 in the score, the others in the empty form.
+function showChorus(k) {
+  const form = k >= 1 && formOn() && !!formView?.ready;
+  if (!form) k = 0;
+  if (k === shownChorus && form === shownForm) return;
+  shownChorus = k;
+  if (form !== shownForm) {
+    shownForm = form;
+    $('#scoreStrip').classList.toggle('offstage', form);
+    $('#formStrip').classList.toggle('offstage', !form);
+    (form ? scoreView : formView)?.setCursor(null);
+  }
+  updatePins();
+  showBarLoop();
+  showSelected();
+}
+
+function updatePins() {
+  const sc = state.score;
+  if (!sc) return;
+  const P = scoreCfg()?.sync || [], base = shownChorus * sc.parsed.totalQ;
+  const ms = sc.parsed.bars.filter((b) => P.some((p) => Math.abs(p.q - (base + b.startQ)) < 1e-6)).map((b) => b.m);
+  for (const v of [scoreView, formView]) if (v?.ready) v.setPins(v === activeView() ? ms : []);
+}
+
+function showSelected() {
+  const sc = state.score;
+  let m = null;
+  if (sc && state.scoreSync && state.scoreSel != null && state.scoreSel < tBarCount()) {
+    const b = tBar(state.scoreSel);
+    if (b.chorus === shownChorus) m = b.m;
+  }
+  for (const v of [scoreView, formView]) if (v?.ready) v.setSelected(v === activeView() ? m : null);
 }
 
 async function ensureScoreBlob(song) {
@@ -1667,6 +1769,8 @@ function showScoreMsg(text) {
   m.classList.toggle('hidden', !text);
 }
 
+const scorePos = () => (state.engine ? (state.playing ? heardPosition() : state.engine.getPosition()) : 0);
+
 async function loadScore(song) {
   const gen = ++scoreGen;
   exitBarLoop();
@@ -1675,6 +1779,12 @@ async function loadScore(song) {
   state.scoreSel = null;
   scoreBarShown = '';
   scoreView?.clear();
+  formView?.clear();
+  shownChorus = 0;
+  shownForm = false;
+  $('#scoreStrip').classList.remove('offstage');
+  $('#formStrip').classList.add('offstage');
+  $('#scoreStrip').style.minHeight = $('#formStrip').style.minHeight = '';
   showScoreMsg('');
   syncScoreUI();
   if (!song?.settings?.score) return;
@@ -1686,9 +1796,9 @@ async function loadScore(song) {
     if (!blob) { showScoreMsg('The sheet music isn’t on this device yet: connect Google Drive to fetch it.'); return; }
     const text = await scoreText(blob);
     const parsed = parseScore(text);
-    await ensureScoreView().load(text, parsed.lens);
-    if (gen !== scoreGen) return;
-    state.score = { parsed, map: null };
+    const ok = await ensureScoreView().load(text, parsed.lens);
+    if (gen !== scoreGen || !ok) return;
+    state.score = { parsed, map: null, text };
     showScoreMsg('');
     rebuildScoreMap();
     applyDegrees();
@@ -1711,11 +1821,12 @@ function scoreSecPerQ() {
 function rebuildScoreMap() {
   if (!state.score) return;
   state.score.map = makeSyncMap(scoreCfg()?.sync, scoreSecPerQ());
-  const P = scoreCfg()?.sync || [];
-  scoreView?.setPins(state.score.parsed.bars.filter((b) => P.some((p) => Math.abs(p.q - b.startQ) < 1e-6)).map((b) => b.m));
+  if (state.scoreSel != null && state.scoreSel >= tBarCount()) state.scoreSel = tBarCount() - 1;
+  updatePins();
   updateWaveBars();
   if (state.barLoopOn && !state.score.map) exitBarLoop();
   else if (barLoopMode() && state.loopOn) applyBarLoop({ seekToStart: false });
+  if (multiChorus()) ensureFormLoaded();
 }
 function exitBarLoop() {
   if (!state.barLoopOn) return;
@@ -1729,30 +1840,50 @@ let showDegrees = localStorage.getItem('scoreDegrees') !== '0';
 function applyDegrees() {
   const P = state.score?.parsed;
   if (!P || !scoreView?.ready) return;
-  if (!showDegrees || !P.chords.length) { scoreView.setDegrees(null); return; }
-  scoreView.setDegrees((m, q, pc) => {
-    const c = chordAt(P, m, q);
-    return c && !c.noChord ? { text: degreeLabel(pc, c), inChord: c.tones.has(pc) } : null;
-  });
+  if (!showDegrees || !P.chords.length) scoreView.setDegrees(null);
+  else {
+    scoreView.setDegrees((m, q, pc) => {
+      const c = chordAt(P, m, q);
+      return c && !c.noChord ? { text: degreeLabel(pc, c), inChord: c.tones.has(pc) } : null;
+    });
+  }
+  fitStrips();
+}
+
+// "Keep the form going" on / off (per song, synced).
+function setScoreForm(on) {
+  const song = state.song;
+  if (!song?.settings?.score) return;
+  song.settings = { ...song.settings, score: { ...song.settings.score, form: on } };
+  db.patchScore(song.id, { form: on }).then(schedulePush);
+  rebuildScoreMap();
+  syncScoreUI();
+  updateScoreCursor(scorePos());
+  updateLoopReadout();
 }
 
 const ordinal = (n) => `${n}${n === 2 ? 'nd' : n === 3 ? 'rd' : 'th'}`;
-const barName = (b) => `Bar ${b.label}${b.pass > 1 ? ` (${ordinal(b.pass)} time)` : ''}`;
+const barName = (b) => `${multiChorus() ? `Chorus ${b.chorus + 1} · ` : ''}Bar ${b.label}${b.pass > 1 ? ` (${ordinal(b.pass)} time)` : ''}`;
 
 function updateScoreCursor(pos) {
   const sc = state.score;
   if (!sc || !scoreView?.ready) return;
-  let label = '';
+  let cur = null, q = 0;
   if (sc.map) {
-    const q = sc.map.timeToQ(pos);
-    if (q >= -1e-6 && q < sc.parsed.totalQ) {
-      const b = sc.parsed.bars[barAtQ(sc.parsed, q)];
-      scoreView.setCursor(b.m, q - b.startQ, true);
-      const c = chordAt(sc.parsed, b.m, q - b.startQ);
-      label = barName(b) + (c ? ` · ${c.name}` : '');
-    } else {
-      scoreView.setCursor(null);
-    }
+    q = sc.map.timeToQ(pos);
+    const i = q >= -1e-6 ? tBarAtQ(Math.max(0, q)) : -1;
+    if (i >= 0) cur = tBar(i);
+  }
+  // the chorus on show: the cursor's (while syncing and paused, the picked bar's)
+  let k = cur ? cur.chorus : 0;
+  if (state.scoreSync && !state.playing && state.scoreSel != null && state.scoreSel < tBarCount()) k = tBar(state.scoreSel).chorus;
+  showChorus(k);
+  const inBar = cur ? Math.max(0, q - cur.startQ) : 0;
+  activeView().setCursor(cur && cur.chorus === shownChorus ? cur.m : null, inBar, true);
+  let label = '';
+  if (cur) {
+    const c = chordAt(sc.parsed, cur.m, inBar);
+    label = barName(cur) + (c ? ` · ${c.name}` : '');
   }
   if (label !== scoreBarShown) { scoreBarShown = label; $('#scoreBarNo').textContent = label; }
 }
@@ -1765,36 +1896,35 @@ function updateWaveBars() {
   if (!sc?.map || !state.scoreSync) { wave.setState({ bars: [] }); return; }
   const P = scoreCfg()?.sync || [];
   const dur = state.buffer?.duration || Infinity;
+  const n = sc.parsed.bars.length, count = tBarCount();
   const bars = [];
-  for (const b of sc.parsed.bars) {
+  for (let i = 0; i < count; i++) {
+    const b = tBar(i);
     const t = sc.map.qToTime(b.startQ);
     if (t < 0 || t > dur) continue;
-    bars.push({ t, label: b.label, pin: P.some((p) => Math.abs(p.q - b.startQ) < 1e-6) });
+    bars.push({ t, label: b.chorus > 0 && i % n === 0 ? `Ch${b.chorus + 1}` : b.label, pin: P.some((p) => Math.abs(p.q - b.startQ) < 1e-6) });
   }
   wave.setState({ bars });
 }
 
-// Which time through a repeated bar: the one nearest the playhead.
-function scoreOccurrence(m) {
+function onScoreTap({ m }, isForm) {
   const sc = state.score;
+  if (!sc || isForm !== shownForm) return;
+  // the bar in the chorus on show (a repeated bar: the time through it nearest the playhead)
+  const n = sc.parsed.bars.length, base = shownChorus * n;
   const occ = [];
-  sc.parsed.bars.forEach((b, i) => { if (b.m === m) occ.push(i); });
-  if (!occ.length) return null;
-  if (!sc.map || occ.length === 1 || !state.engine) return occ[0];
-  const now = state.engine.getPosition();
-  return occ.reduce((best, i) => (Math.abs(sc.map.qToTime(sc.parsed.bars[i].startQ) - now) < Math.abs(sc.map.qToTime(sc.parsed.bars[best].startQ) - now) ? i : best), occ[0]);
-}
-
-function onScoreTap({ m }) {
-  const sc = state.score;
-  if (!sc) return;
-  const i = scoreOccurrence(m);
-  if (i == null) return;
+  sc.parsed.bars.forEach((b, j) => { if (b.m === m && base + j < tBarCount()) occ.push(base + j); });
+  if (!occ.length) return;
+  let i = occ[0];
+  if (sc.map && occ.length > 1 && state.engine) {
+    const now = state.engine.getPosition(), d = (x) => Math.abs(sc.map.qToTime(tBar(x).startQ) - now);
+    i = occ.reduce((best, x) => (d(x) < d(best) ? x : best), occ[0]);
+  }
   if (state.scoreSync) { state.scoreSel = i; syncScoreUI(); return; }
   if (!sc.map) { toast('Line the music up with the recording first: tap Sync'); return; }
   if (barLoopMode()) { applyBarLoop({ from: i }); return; }
   const dur = state.buffer?.duration || 0;
-  const t = Math.max(0, Math.min(dur, sc.map.qToTime(sc.parsed.bars[i].startQ)));
+  const t = Math.max(0, Math.min(dur, sc.map.qToTime(tBar(i).startQ)));
   state.engine?.seek(t);
   updatePlayhead(t);
 }
@@ -1805,9 +1935,11 @@ function toggleScoreSync(force) {
   if (state.scoreSync && state.scoreSel == null) {
     const sc = state.score;
     const q = sc.map && state.engine ? sc.map.timeToQ(state.engine.getPosition()) : 0;
-    state.scoreSel = q > 0 && q < sc.parsed.totalQ ? barAtQ(sc.parsed, q) : 0;
+    const i = q > 0 ? tBarAtQ(q) : 0;
+    state.scoreSel = i < 0 ? 0 : i;
   }
   syncScoreUI();
+  updateScoreCursor(scorePos());
 }
 
 // Pin the picked bar's first beat to the playhead (the heard position while
@@ -1824,16 +1956,16 @@ function scoreSetBar() {
     const near = [B[lo], B[lo - 1]].filter((x) => x != null).sort((a, b) => Math.abs(a - t) - Math.abs(b - t))[0];
     if (near != null && Math.abs(near - t) < 0.06) t = near;
   }
-  const b = sc.parsed.bars[state.scoreSel];
+  const b = tBar(state.scoreSel);
   setScoreSync(withSyncPoint(scoreCfg()?.sync, b.startQ, Math.max(0, t)));
-  if (state.scoreSel < sc.parsed.bars.length - 1) state.scoreSel++;
+  if (state.scoreSel < tBarCount() - 1) state.scoreSel++;
   syncScoreUI();
 }
 
 function scoreUnpin() {
   const sc = state.score;
   if (!sc || state.scoreSel == null) return;
-  const q = sc.parsed.bars[state.scoreSel].startQ;
+  const q = tBar(state.scoreSel).startQ;
   setScoreSync((scoreCfg()?.sync || []).filter((p) => Math.abs(p.q - q) > 1e-6));
   syncScoreUI();
 }
@@ -1851,7 +1983,7 @@ function setScoreSync(points) {
   if (!song?.settings?.score) return;
   song.settings = { ...song.settings, score: { ...song.settings.score, sync: points } };
   rebuildScoreMap();
-  updateScoreCursor(state.engine ? (state.playing ? heardPosition() : state.engine.getPosition()) : 0);
+  updateScoreCursor(scorePos());
   clearTimeout(scorePersistTimer);
   const id = song.id;
   scorePersistTimer = setTimeout(() => db.setScoreSync(id, points).then(schedulePush), 600);
@@ -1866,6 +1998,8 @@ function syncScoreUI() {
   $('#scoreRemove').classList.toggle('hidden', !cfg);
   $('#scoreDegOpt').classList.toggle('hidden', !sc?.parsed.chords.length);
   $('#scoreDeg').checked = showDegrees;
+  $('#scoreFormOpt').classList.toggle('hidden', !sc);
+  $('#scoreForm').checked = formOn();
   const syncing = !!(sc && state.scoreSync);
   const lb = $('#scoreLoopBtn');
   lb.classList.toggle('on', barLoopMode());
@@ -1879,15 +2013,13 @@ function syncScoreUI() {
   const P = cfg?.sync || [];
   $('#scoreStatus').textContent = sc && !P.length && !syncing ? 'Not lined up with the recording yet' : '';
   if (syncing) {
-    const b = sc.parsed.bars[state.scoreSel];
+    const b = state.scoreSel != null && state.scoreSel < tBarCount() ? tBar(state.scoreSel) : null;
     $('#scoreSet').textContent = b ? `${barName(b)} starts now` : 'Pick a bar';
     $('#scoreSet').disabled = !b;
     $('#scoreUnpin').disabled = !b || !P.some((p) => Math.abs(p.q - b.startQ) < 1e-6);
     $('#scoreClear').disabled = !P.length;
-    scoreView?.setSelected(b ? b.m : null);
-  } else {
-    scoreView?.setSelected(null);
   }
+  showSelected();
   updateWaveBars();
 }
 
@@ -1909,6 +2041,7 @@ async function attachScore(file) {
     ext: head[0] === 0x50 && head[1] === 0x4b ? 'mxl' : 'musicxml',
     driveFileId: null,
     sync: old?.sync || [], // a corrected version of the same score keeps its sync
+    ...(old?.form === false ? { form: false } : {}),
   };
   if (old?.driveFileId && drive.isConnected()) drive.deleteFile(old.driveFileId);
   await db.setScoreBlob(song.id, blob);
@@ -2560,6 +2693,7 @@ function wireShell() {
   $('#scoreRemove').onclick = () => removeScore();
   $('#scoreSyncBtn').onclick = () => toggleScoreSync();
   $('#scoreLoopBtn').onclick = () => toggleBarLoop();
+  $('#scoreForm').onchange = (e) => setScoreForm(e.target.checked);
   $('#scoreDeg').onchange = (e) => {
     showDegrees = e.target.checked;
     localStorage.setItem('scoreDegrees', showDegrees ? '1' : '0');

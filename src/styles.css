@@ -359,3 +359,7 @@ kbd { background: var(--panel-2); border: 1px solid var(--line); border-bottom-w
 .score-sheet .score-nct path, .score-sheet .score-nct rect { fill: #6b7385 !important; stroke: #6b7385 !important; }
 .scoreopt { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--muted); margin-top: 8px; cursor: pointer; }
 .scoreopt input { width: 18px; height: 18px; accent-color: var(--accent); }
+/* the empty form (choruses after the score's own) sits on top of the score strip, out of sight until its turn */
+.scorewrap { position: relative; }
+.scorestrip.offstage { position: absolute; top: 0; left: 0; right: 0; visibility: hidden; pointer-events: none; }
+.scorebarno { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
