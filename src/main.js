@@ -1915,8 +1915,10 @@ function scoreUnpin() {
 function scoreClear() {
   if (!(scoreCfg()?.sync || []).length) return;
   if (!confirm('Remove all the sync points for this sheet music?')) return;
+  state.scoreSel = 0; // start again from bar 1
   setScoreSync([]);
   syncScoreUI();
+  updateScoreCursor(scorePos());
 }
 
 let scorePersistTimer;
