@@ -304,6 +304,12 @@ function render() {
     </div>
     <label class="scoreopt hidden" id="scoreFormOpt"><input type="checkbox" id="scoreForm" /> Keep the form going to the end of the track (empty bars with the chords)</label>
     <label class="scoreopt hidden" id="scoreDegOpt"><input type="checkbox" id="scoreDeg" /> Chord degrees under the notes</label>
+    <div class="scorelayout hidden" id="scoreLayoutOpt">
+      <span class="scorelayout-item"><span class="muted">Bars per line</span>
+        <span class="seg">${[1, 2, 3, 4, 6, 8].map((n) => `<button class="seg-btn" data-bpl="${n}">${n}</button>`).join('')}</span></span>
+      <span class="scorelayout-item"><span class="muted">Size</span>
+        <span class="seg">${['S', 'M', 'L'].map((z) => `<button class="seg-btn" data-ssize="${z}">${z}</button>`).join('')}</span></span>
+    </div>
 
     <div class="control" style="margin-top:2px">
       <button class="disclosure" id="markersToggle"><span id="markersChev">▸</span> <span id="markersToggleLabel">Show markers (0)</span></button>
@@ -840,9 +846,14 @@ function pausePlayback() {
 // Song position you're hearing right now: the engine's reported position runs
 // ahead by its processing delay (about half input-side, half output-side, the
 // output half scaled by speed), and it's refreshed every 30 ms (~15 ms old).
+// Just after a loop wraps, what you hear is still the loop's end.
 function heardPosition() {
   const lat = state.engine.latency || 0;
-  return state.engine.getPosition() - lat / 2 - (lat / 2) * state.speed + 0.015 * state.speed;
+  const raw = state.engine.getPosition();
+  const t = raw - lat / 2 - (lat / 2) * state.speed + 0.015 * state.speed;
+  const loop = state.loopOn ? state.draftLoop : null;
+  if (loop && raw >= loop.start && t < loop.start && loop.end > loop.start) return Math.max(loop.start, loop.end - (loop.start - t));
+  return t;
 }
 
 function stopPlayback() {
@@ -1457,11 +1468,17 @@ const scoreCfg = () => state.song?.settings?.score || null;
 const activeView = () => (shownForm ? formView : scoreView);
 
 function ensureScoreView() {
-  if (!scoreView) scoreView = new ScoreView($('#scoreStrip'), { onTap: (hit) => onScoreTap(hit, false) });
+  if (!scoreView) {
+    scoreView = new ScoreView($('#scoreStrip'), { onTap: (hit) => onScoreTap(hit, false) });
+    scoreView.setLayout(scoreLayout());
+  }
   return scoreView;
 }
 function ensureFormView() {
-  if (!formView) formView = new ScoreView($('#formStrip'), { onTap: (hit) => onScoreTap(hit, true) });
+  if (!formView) {
+    formView = new ScoreView($('#formStrip'), { onTap: (hit) => onScoreTap(hit, true) });
+    formView.setLayout(scoreLayout());
+  }
   return formView;
 }
 
@@ -1570,12 +1587,13 @@ async function loadScore(song) {
     const text = await scoreText(blob);
     const parsed = parseScore(text);
     // (degrees the file carries itself make way for the app's own row)
-    const ok = await ensureScoreView().load(parsed.chords.length ? withoutDegreeText(text) : text, parsed.lens);
+    ensureScoreView().setDegrees(degreeInfo(parsed));
+    const ok = await scoreView.load(parsed.chords.length ? withoutDegreeText(text) : text, parsed.lens);
     if (gen !== scoreGen || !ok) return;
     state.score = { parsed, map: null, text };
     showScoreMsg('');
     rebuildScoreMap();
-    applyDegrees();
+    fitStrips();
   } catch (e) {
     console.error('Sheet music failed:', e);
     if (gen === scoreGen) showScoreMsg(`Couldn’t show the sheet music: ${e.message}`);
@@ -1602,16 +1620,47 @@ function rebuildScoreMap() {
 
 // Chord degrees under the notes (a device-wide preference, on by default).
 let showDegrees = localStorage.getItem('scoreDegrees') !== '0';
+function degreeInfo(P) {
+  if (!showDegrees || !P?.chords.length) return null;
+  return (m, q, pc) => {
+    const c = chordAt(P, m, q);
+    return c && !c.noChord ? { text: degreeLabel(pc, c) } : null;
+  };
+}
 function applyDegrees() {
   const P = state.score?.parsed;
   if (!P || !scoreView?.ready) return;
-  if (!showDegrees || !P.chords.length) scoreView.setDegrees(null);
-  else {
-    scoreView.setDegrees((m, q, pc) => {
-      const c = chordAt(P, m, q);
-      return c && !c.noChord ? { text: degreeLabel(pc, c) } : null;
-    });
-  }
+  scoreView.setDegrees(degreeInfo(P));
+  refitStrips();
+}
+
+// How the music is laid out (per device): bars per line (2 on a phone, 4
+// on a wider screen, unless picked) and the size of the notes.
+const SCORE_SIZES = { S: 0.82, M: 1, L: 1.2 };
+function scoreLayout() {
+  const narrow = matchMedia('(max-width: 600px)').matches;
+  const bpl = Number(localStorage.getItem('scoreBarsPerLine')) || (narrow ? 2 : 4);
+  const size = SCORE_SIZES[localStorage.getItem('scoreSize')] ? localStorage.getItem('scoreSize') : 'M';
+  return { barsPerLine: bpl, zoom: (narrow ? 0.75 : 0.9) * SCORE_SIZES[size], size };
+}
+function setScoreLayout(key, value) {
+  localStorage.setItem(key, String(value));
+  const L = scoreLayout();
+  scoreView?.setLayout(L);
+  formView?.setLayout(L);
+  syncScoreLayoutUI();
+  refitStrips();
+  refreshScoreMarks(true);
+  updateScoreCursor(scorePos());
+}
+function syncScoreLayoutUI() {
+  const L = scoreLayout();
+  document.querySelectorAll('[data-bpl]').forEach((b) => b.classList.toggle('on', Number(b.dataset.bpl) === L.barsPerLine));
+  document.querySelectorAll('[data-ssize]').forEach((b) => b.classList.toggle('on', b.dataset.ssize === L.size));
+}
+// (the strips' height starts over: the new lines may be shorter)
+function refitStrips() {
+  $('#scoreStrip').style.minHeight = $('#formStrip').style.minHeight = '';
   fitStrips();
 }
 
@@ -1754,6 +1803,8 @@ function syncScoreUI() {
   $('#scoreDegOpt').classList.toggle('hidden', !sc?.parsed.chords.length);
   $('#scoreDeg').checked = showDegrees;
   $('#scoreFormOpt').classList.toggle('hidden', !sc);
+  $('#scoreLayoutOpt').classList.toggle('hidden', !sc);
+  syncScoreLayoutUI();
   $('#scoreForm').checked = formOn();
   const syncing = !!(sc && state.scoreSync);
   const btn = $('#scoreSyncBtn');
@@ -2458,6 +2509,8 @@ function wireShell() {
     localStorage.setItem('scoreDegrees', showDegrees ? '1' : '0');
     applyDegrees();
   };
+  document.querySelectorAll('[data-bpl]').forEach((b) => (b.onclick = () => setScoreLayout('scoreBarsPerLine', b.dataset.bpl)));
+  document.querySelectorAll('[data-ssize]').forEach((b) => (b.onclick = () => setScoreLayout('scoreSize', b.dataset.ssize)));
   $('#scoreSet').onclick = () => scoreSetBar();
   $('#scoreUnpin').onclick = () => scoreUnpin();
   $('#scoreClear').onclick = () => scoreClear();
