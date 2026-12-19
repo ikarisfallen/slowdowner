@@ -5,6 +5,13 @@
 // Positions inside a written bar are quarter notes from its start; the cursor
 // is placed between the notes' drawn positions (so it lands on each note when
 // it sounds, whatever the spacing).
+//
+// Only a window of bars is drawn (a long piece takes seconds to draw whole on
+// a phone): WINDOW bars from a little behind the cursor, redrawn further on
+// when fewer than AHEAD bars are left after it (or it jumps out), with the
+// cursor's bar kept at the same spot on screen.
+
+const WINDOW = 32, AHEAD = 8, BEHIND = 2;
 
 let osmdLib = null;
 const loadLib = () => (osmdLib ??= import('opensheetmusicdisplay'));
@@ -26,7 +33,8 @@ export class ScoreView {
     this.pins = document.createElement('div');
     this.loopEls = document.createElement('div');
     this.degEls = document.createElement('div');
-    this.overlay.append(this.loopEls, this.sel, this.pins, this.degEls, this.cursor);
+    this.markEls = document.createElement('div');
+    this.overlay.append(this.loopEls, this.sel, this.markEls, this.pins, this.degEls, this.cursor);
     this._greyed = [];
     this.inner.append(this.sheet, this.overlay);
     host.append(this.inner);
@@ -41,6 +49,9 @@ export class ScoreView {
     host.addEventListener('scroll', () => {
       if (this._ourScroll) { this._ourScroll = false; return; }
       this._userScrollAt = Date.now();
+      // scrolled by hand to an end of the drawn bars: draw the next / previous stretch
+      clearTimeout(this._edgeTimer);
+      this._edgeTimer = setTimeout(() => this._scrolledToEdge(), 150);
     }, { passive: true });
     // a tap (not a scroll) on a bar
     let down = null;
@@ -89,9 +100,70 @@ export class ScoreView {
     await osmd.load(xmlText);
     if (token !== this._token || osmd !== this.osmd) return false;
     this.osmd.zoom = matchMedia('(max-width: 600px)').matches ? 0.75 : 0.9;
-    this.osmd.render();
-    this._measure(lenQ);
+    this.lenQ = lenQ;
+    const src = osmd.Sheet.SourceMeasures;
+    this.count = src.length;
+    this.implicit = !!src[0]?.ImplicitMeasure; // (OSMD counts a pickup bar differently)
+    this._win = null;
+    this._drawWindow(0);
     return true;
+  }
+
+  // Draw written bars from start (WINDOW of them, or what's left).
+  _drawWindow(start) {
+    const n = this.count;
+    const a = Math.max(0, Math.min(start, n - WINDOW)), b = Math.min(n - 1, a + WINDOW - 1);
+    const R = this.osmd.EngravingRules;
+    R.MinMeasureToDrawIndex = a;
+    R.MaxMeasureToDrawIndex = b;
+    R.MinMeasureToDrawNumber = this.implicit ? a : a + 1;
+    R.MaxMeasureToDrawNumber = this.implicit ? b : b + 1;
+    this.osmd.render();
+    this._win = [a, b];
+    this._measure(this.lenQ);
+    // the drawing's height only grows (so the page below doesn't jump about)
+    this._maxH = Math.max(this._maxH || 0, this.sheet.offsetHeight);
+    this.sheet.style.minHeight = `${this._maxH}px`;
+    // put back what's drawn on top
+    this._loopKey = null;
+    this.setLoop(this._loopSpans || []);
+    this.setMarks(this._marks || []);
+    this.setPins(this._pinMs || []);
+    this.setDegrees(this._degInfo || null);
+    this._showSelected(false);
+    if (this._cur) this._placeCursor(false);
+  }
+
+  // Make sure bar m is drawn with AHEAD bars after it, keeping it where it is on screen.
+  _ensure(m) {
+    if (!this._win || m == null || m < 0 || m >= this.count) return;
+    const [a, b] = this._win;
+    if (m >= a && (m + AHEAD <= b || b === this.count - 1)) return;
+    const g = this.geo[m], spot = g ? g.x0 - this.host.scrollLeft : null;
+    this._drawWindow(m - BEHIND);
+    const g2 = this.geo[m];
+    if (spot != null && g2) this._scrollTo(g2.x0 - spot);
+  }
+
+  _scrollTo(x) {
+    const target = Math.max(0, x);
+    if (Math.abs(target - this.host.scrollLeft) > 1) { this._ourScroll = true; this.host.scrollLeft = target; }
+  }
+
+  _scrolledToEdge() {
+    if (!this._win) return;
+    const [a, b] = this._win, h = this.host;
+    const left = this.barAtX(h.scrollLeft + 4)?.m;
+    if (left == null) return;
+    if (b < this.count - 1 && h.scrollLeft + h.clientWidth >= this.inner.scrollWidth - 30) {
+      const spot = this.geo[left].x0 - h.scrollLeft;
+      this._drawWindow(left);
+      if (this.geo[left]) this._scrollTo(this.geo[left].x0 - spot);
+    } else if (a > 0 && h.scrollLeft <= 30) {
+      const spot = this.geo[left].x0 - h.scrollLeft;
+      this._drawWindow(left - (WINDOW - AHEAD));
+      if (this.geo[left]) this._scrollTo(this.geo[left].x0 - spot);
+    }
   }
 
   // Bar positions (px, relative to .score-inner) from OSMD's layout, in OSMD
@@ -104,7 +176,9 @@ export class ScoreView {
     this._ox = ox;
     this._svgBottom = oy + sr.height;
     let top = Infinity, bottom = -Infinity;
+    const [wa, wb] = this._win || [0, Infinity];
     this.geo = this.osmd.GraphicSheet.MeasureList.map((staves, i) => {
+      if (i < wa || i > wb) return null;
       const gms = (staves || []).filter(Boolean);
       const gm = gms[0];
       if (!gm) return null;
@@ -144,25 +218,44 @@ export class ScoreView {
     this._pad = pad;
   }
 
-  // Shade the written bars being looped (a loop across a repeat can cover
-  // bars that aren't side by side). reveal: scroll the first one into view.
-  setLoop(ms, reveal = false) {
-    const key = ms.join(',');
+  // x of q quarter notes into drawn bar m, a bar's very start / end at its edges
+  _edgeX(m, q) {
+    const g = this.geo[m];
+    if (!g) return null;
+    if (q <= 1e-6) return g.x0;
+    if (q >= g.lenQ - 1e-6) return g.x1;
+    return this.xAt(m, q);
+  }
+
+  // Shade the loop: spans [{ m, q0, q1 }] of written bars (a loop over a
+  // repeat can cover bars that aren't side by side).
+  setLoop(spans) {
+    this._loopSpans = spans;
+    const key = JSON.stringify(spans);
     if (key === this._loopKey) return;
     this._loopKey = key;
     const top = this.top - this._pad, h = this.bottom - this.top + 2 * this._pad;
-    this.loopEls.innerHTML = [...new Set(ms)].map((m) => {
-      const g = this.geo[m];
-      return g ? `<i class="score-loop" style="left:${g.x0.toFixed(1)}px;width:${(g.x1 - g.x0).toFixed(1)}px;top:${top.toFixed(1)}px;height:${h.toFixed(1)}px"></i>` : '';
+    this.loopEls.innerHTML = spans.map(({ m, q0, q1 }) => {
+      const x0 = this._edgeX(m, q0), x1 = this._edgeX(m, q1);
+      return x0 != null && x1 > x0 ? `<i class="score-loop" style="left:${x0.toFixed(1)}px;width:${(x1 - x0).toFixed(1)}px;top:${top.toFixed(1)}px;height:${h.toFixed(1)}px"></i>` : '';
     }).join('');
-    const g = this.geo[ms[0]];
-    if (reveal && g) this.reveal(g.x0 + 1, true);
+  }
+
+  // Markers: [{ m, q, color, label }] as coloured lines with their number.
+  setMarks(marks) {
+    this._marks = marks;
+    const top = this.top - this._pad, h = this.bottom - this.top + 2 * this._pad;
+    this.markEls.innerHTML = marks.map(({ m, q, color, label }) => {
+      const x = this._edgeX(m, q);
+      return x == null ? '' : `<i class="score-mark" style="left:${x.toFixed(1)}px;top:${top.toFixed(1)}px;height:${h.toFixed(1)}px;--c:${color}"><b>${label}</b></i>`;
+    }).join('');
   }
 
   // Chord degrees: a label under each note (in a row below the music) and the
   // notes outside the chord greyed. info(m, q, pc) → { text, inChord } or null
   // (no chord there); null instead of a function hides them.
   setDegrees(info) {
+    this._degInfo = info;
     for (const g of this._greyed) g.classList.remove('score-nct');
     this._greyed = [];
     this.degEls.innerHTML = '';
@@ -174,7 +267,7 @@ export class ScoreView {
     let stack = 1;
     this.osmd.GraphicSheet.MeasureList.forEach((staves, m) => {
       const gm = staves?.[0]; // the top staff
-      if (!gm) return;
+      if (!gm || !this.geo[m]) return; // (drawn bars only)
       for (const se of gm.staffEntries || []) {
         const q = se.relInMeasureTimestamp.RealValue * 4;
         const labels = [];
@@ -213,7 +306,7 @@ export class ScoreView {
   }
 
   get ready() {
-    return this.geo.length > 0;
+    return !!this._win;
   }
 
   xAt(m, q) {
@@ -253,7 +346,12 @@ export class ScoreView {
   // Cursor at q quarter notes into written bar m (null hides it). follow:
   // scroll to keep it in view (unless you scrolled by hand in the last 3 s).
   setCursor(m, q, follow = true) {
-    const x = m == null ? null : this.xAt(m, q);
+    this._cur = m == null ? null : { m, q };
+    if (m != null) this._ensure(m);
+    this._placeCursor(follow);
+  }
+  _placeCursor(follow) {
+    const x = this._cur ? this.xAt(this._cur.m, this._cur.q) : null;
     if (x == null) { this.cursor.classList.add('hidden'); return; }
     this.cursor.classList.remove('hidden');
     this.cursor.style.transform = `translateX(${x.toFixed(1)}px)`;
@@ -271,16 +369,23 @@ export class ScoreView {
   }
 
   setSelected(m) {
-    const g = m == null ? null : this.geo[m];
+    if (m === this._selM && (m == null || this.geo[m])) return;
+    this._selM = m;
+    if (m != null) this._ensure(m);
+    this._showSelected(true);
+  }
+  _showSelected(reveal) {
+    const m = this._selM, g = m == null ? null : this.geo[m];
     this.sel.classList.toggle('hidden', !g);
     if (!g) return;
     this.sel.style.left = `${g.x0}px`;
     this.sel.style.width = `${g.x1 - g.x0}px`;
-    this.reveal((g.x0 + g.x1) / 2, true);
+    if (reveal) this.reveal((g.x0 + g.x1) / 2, true);
   }
 
   // Small pins over the bars that have a sync point.
   setPins(ms) {
+    this._pinMs = ms;
     this.pins.innerHTML = [...new Set(ms)].map((m) => {
       const g = this.geo[m];
       return g ? `<i class="score-pin" style="left:${g.x0.toFixed(1)}px;top:${(this.top - 14).toFixed(1)}px"></i>` : '';
@@ -292,7 +397,15 @@ export class ScoreView {
     this.osmd?.clear?.();
     this.osmd = null;
     this.sheet.innerHTML = '';
+    this.sheet.style.minHeight = '';
     this.geo = [];
+    this._win = null;
+    this._maxH = 0;
+    this._cur = null;
+    this._selM = null;
+    this._loopSpans = this._pinMs = this._marks = null;
+    this.markEls.innerHTML = '';
+    this._degInfo = null;
     this.pins.innerHTML = '';
     this.loopEls.innerHTML = '';
     this._loopKey = '';
