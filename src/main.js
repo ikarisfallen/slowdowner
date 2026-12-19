@@ -305,8 +305,6 @@ function render() {
     <label class="scoreopt hidden" id="scoreFormOpt"><input type="checkbox" id="scoreForm" /> Keep the form going to the end of the track (empty bars with the chords)</label>
     <label class="scoreopt hidden" id="scoreDegOpt"><input type="checkbox" id="scoreDeg" /> Chord degrees under the notes</label>
     <div class="scorelayout hidden" id="scoreLayoutOpt">
-      <span class="scorelayout-item"><span class="muted">Bars per line</span>
-        <span class="seg">${[1, 2, 3, 4, 6, 8].map((n) => `<button class="seg-btn" data-bpl="${n}">${n}</button>`).join('')}</span></span>
       <span class="scorelayout-item"><span class="muted">Size</span>
         <span class="seg">${['S', 'M', 'L'].map((z) => `<button class="seg-btn" data-ssize="${z}">${z}</button>`).join('')}</span></span>
     </div>
@@ -1634,14 +1632,12 @@ function applyDegrees() {
   refitStrips();
 }
 
-// How the music is laid out (per device): bars per line (2 on a phone, 4
-// on a wider screen, unless picked) and the size of the notes.
+// The size of the notes (per device; a phone starts a little smaller).
 const SCORE_SIZES = { S: 0.82, M: 1, L: 1.2 };
 function scoreLayout() {
   const narrow = matchMedia('(max-width: 600px)').matches;
-  const bpl = Number(localStorage.getItem('scoreBarsPerLine')) || (narrow ? 2 : 4);
   const size = SCORE_SIZES[localStorage.getItem('scoreSize')] ? localStorage.getItem('scoreSize') : 'M';
-  return { barsPerLine: bpl, zoom: (narrow ? 0.75 : 0.9) * SCORE_SIZES[size], size };
+  return { zoom: (narrow ? 0.75 : 0.9) * SCORE_SIZES[size], size };
 }
 function setScoreLayout(key, value) {
   localStorage.setItem(key, String(value));
@@ -1655,7 +1651,6 @@ function setScoreLayout(key, value) {
 }
 function syncScoreLayoutUI() {
   const L = scoreLayout();
-  document.querySelectorAll('[data-bpl]').forEach((b) => b.classList.toggle('on', Number(b.dataset.bpl) === L.barsPerLine));
   document.querySelectorAll('[data-ssize]').forEach((b) => b.classList.toggle('on', b.dataset.ssize === L.size));
 }
 // (the strips' height starts over: the new lines may be shorter)
@@ -2509,7 +2504,6 @@ function wireShell() {
     localStorage.setItem('scoreDegrees', showDegrees ? '1' : '0');
     applyDegrees();
   };
-  document.querySelectorAll('[data-bpl]').forEach((b) => (b.onclick = () => setScoreLayout('scoreBarsPerLine', b.dataset.bpl)));
   document.querySelectorAll('[data-ssize]').forEach((b) => (b.onclick = () => setScoreLayout('scoreSize', b.dataset.ssize)));
   $('#scoreSet').onclick = () => scoreSetBar();
   $('#scoreUnpin').onclick = () => scoreUnpin();
