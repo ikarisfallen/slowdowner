@@ -844,10 +844,11 @@ async function togglePlay() {
   if (ctx.state === 'suspended') {
     try { await ctx.resume(); } catch {}
   }
-  // If looping and playhead is outside the loop, jump to its start.
+  // Looping and past the loop: back to its start. Before the loop (an intro,
+  // a lead-in) plays from there and runs into the loop, which then repeats.
   if (state.loopOn && state.draftLoop) {
     const p = state.engine.getPosition();
-    if (p < state.draftLoop.start || p >= state.draftLoop.end) {
+    if (p >= state.draftLoop.end) {
       state.engine.seek(state.draftLoop.start);
     }
   }
