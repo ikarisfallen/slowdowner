@@ -292,6 +292,7 @@ function render() {
     <div class="loopsizerow">
       ${segLine({ id: 'span', label: `<button class="chip looptoggle" id="loopToggle" title="Loop on/off (L) — loops the marker span at the playhead (or the whole song)">${ICON_LOOP}</button>`, values: [1, 2, 3, 4, 5, 6], min: 1, max: 99, title: 'Loop size (in markers)' })}
     </div>
+    <label class="scoreopt" id="countInOpt"><input type="checkbox" id="countIn" /> 4-beat count-in each time the loop starts again <span class="countin-beat mono hidden" id="countInBeat"></span></label>
 
     <div id="trackMix" class="trackmix hidden"></div>
 
@@ -305,6 +306,8 @@ function render() {
     <label class="scoreopt hidden" id="scoreFormOpt"><input type="checkbox" id="scoreForm" /> Keep the form going to the end of the track (empty bars with the chords)</label>
     <label class="scoreopt hidden" id="scoreDegOpt"><input type="checkbox" id="scoreDeg" /> Chord degrees under the notes</label>
     <div class="scorelayout hidden" id="scoreLayoutOpt">
+      <span class="scorelayout-item"><span class="muted">Bars per line</span>
+        <span class="seg">${[1, 2, 3, 4, 6, 8].map((n) => `<button class="seg-btn" data-bpl="${n}">${n}</button>`).join('')}</span></span>
       <span class="scorelayout-item"><span class="muted">Size</span>
         <span class="seg">${['S', 'M', 'L'].map((z) => `<button class="seg-btn" data-ssize="${z}">${z}</button>`).join('')}</span></span>
     </div>
@@ -766,8 +769,92 @@ function applyEngineParams() {
   state.engine.setSpeed(state.speed);
   state.engine.setPitch(state.pitch);
   const l = state.loopOn && state.draftLoop ? state.draftLoop : null;
-  state.engine.setLoop(l ? l.start : null, l ? l.end : null);
+  // (with the count-in the app does the looping itself, see below)
+  state.engine.setLoop(l && !countInWanted() ? l.start : null, l && !countInWanted() ? l.end : null);
   state.eqChain?.apply(state.eq);
+}
+
+// ---------- count-in ----------
+// Optional (off by default, per device): when the loop comes round, pause at
+// its end, click four beats at the music's tempo there (from the synced sheet
+// music, else its tempo marking, else 120 BPM; at the current speed), then
+// start the loop again on what would be beat 5. Only while the app is on
+// screen (in the background timers run late; the loop is seamless there).
+let countInOn = localStorage.getItem('countIn') === '1';
+const countIn = { active: false, timers: [], oscs: [], until: 0 };
+function countInWanted() {
+  return countInOn && state.loopOn && !!state.draftLoop && document.visibilityState === 'visible';
+}
+// One beat (s, at the current speed) at the loop's start.
+function countInBeat() {
+  const sc = state.score, L = state.draftLoop;
+  let secPerQ = 0.5, beatQ = 1;
+  if (sc?.map) {
+    const q = sc.map.timeToQ(L.start), d = sc.map.qToTime(q + 1) - sc.map.qToTime(q);
+    if (d > 0.1 && d < 3) secPerQ = d;
+    const i = q >= 0 ? tBarAtQ(q) : 0;
+    const bt = i >= 0 ? tBar(i).beatType : 4;
+    if (bt === 2 || bt === 4 || bt === 8) beatQ = 4 / bt;
+  } else if (sc) secPerQ = scoreSecPerQ();
+  return (secPerQ * beatQ) / state.speed;
+}
+function countInClick(when, accent) {
+  const ctx = state.audioCtx;
+  const osc = ctx.createOscillator(), g = ctx.createGain();
+  osc.frequency.value = accent ? 1800 : 1300;
+  g.gain.setValueAtTime(0, when);
+  g.gain.linearRampToValueAtTime(accent ? 0.5 : 0.35, when + 0.002);
+  g.gain.exponentialRampToValueAtTime(0.001, when + 0.05);
+  osc.connect(g);
+  g.connect(state.gain); // after the EQ
+  osc.start(when);
+  osc.stop(when + 0.07);
+  osc.onended = () => { try { osc.disconnect(); g.disconnect(); } catch {} };
+  countIn.oscs.push(osc);
+}
+function startCountIn() {
+  const L = state.draftLoop, ctx = state.audioCtx;
+  if (!L || !ctx || !state.engine) return;
+  countIn.active = true;
+  state.engine.pause();
+  state.engine.seek(L.start);
+  const beat = countInBeat(), t0 = ctx.currentTime + 0.02;
+  const lat = state.engine.latency || 0;
+  const show = (k) => { const b = $('#countInBeat'); b.textContent = k ? String(k) : ''; b.classList.toggle('hidden', !k); };
+  for (let k = 0; k < 4; k++) {
+    countInClick(t0 + k * beat, k === 0);
+    countIn.timers.push(setTimeout(() => show(k + 1), (0.02 + k * beat) * 1000));
+  }
+  // start a little early so the loop's first note sounds on beat 5
+  const startIn = Math.max(0, 0.02 + 4 * beat - lat / 2);
+  countIn.timers.push(setTimeout(() => {
+    show(0);
+    countIn.active = false;
+    countIn.timers = [];
+    countIn.oscs = [];
+    if (!state.playing || !state.engine) return;
+    countIn.until = performance.now() + 1000 * (lat + 0.1); // (heardPosition: no loop-wrap mapping yet)
+    state.engine.play();
+  }, startIn * 1000));
+}
+function cancelCountIn() {
+  if (!countIn.active) return;
+  for (const t of countIn.timers) clearTimeout(t);
+  const now = state.audioCtx?.currentTime ?? 0;
+  for (const o of countIn.oscs) { try { o.stop(now); } catch {} }
+  countIn.timers = [];
+  countIn.oscs = [];
+  countIn.active = false;
+  $('#countInBeat').classList.add('hidden');
+}
+// Called every frame while playing: start the count-in when the loop's end is heard.
+function checkCountIn() {
+  if (countIn.active || !countInWanted() || !state.engine) return;
+  const L = state.draftLoop, raw = state.engine.getPosition();
+  if (raw < L.start) return; // (an intro before the loop plays into it)
+  const lat = state.engine.latency || 0;
+  const heard = raw - lat / 2 - (lat / 2) * state.speed + 0.015 * state.speed;
+  if (heard >= L.end - 0.008 || raw >= (state.buffer?.duration ?? Infinity) - 0.02) startCountIn();
 }
 
 // ---------- transport ----------
@@ -775,7 +862,7 @@ function updatePlayhead(pos) {
   wave.setState({ position: pos });
   $('#curTime').textContent = fmt(pos);
   updateDeleteCurrentBtn();
-  if (state.score) updateScoreCursor(state.playing ? heardPosition() : pos);
+  if (state.score) updateScoreCursor(state.playing && !countIn.active ? heardPosition() : pos);
 }
 function updateZoomReadout() {
   const z = wave ? wave.zoom : 1;
@@ -787,7 +874,8 @@ let raf;
 function loop(ts) {
   if (!state.engine) return;
   const pos = state.engine.getPosition();
-  updatePlayhead(pos);
+  checkCountIn();
+  updatePlayhead(countIn.active ? state.engine.getPosition() : pos);
   if (!state.loopOn && state.buffer && pos >= state.buffer.duration - 0.02) {
     pausePlayback();
     state.engine.seek(0);
@@ -833,6 +921,7 @@ async function togglePlay() {
 
 function pausePlayback() {
   if (!state.engine) return;
+  cancelCountIn();
   state.engine.pause();
   state.playing = false;
   setPlayIcon(false);
@@ -850,6 +939,7 @@ function heardPosition() {
   const raw = state.engine.getPosition();
   const t = raw - lat / 2 - (lat / 2) * state.speed + 0.015 * state.speed;
   const loop = state.loopOn ? state.draftLoop : null;
+  if (performance.now() < countIn.until) return loop ? Math.max(loop.start, t) : t; // (just after a count-in: the loop's start)
   if (loop && raw >= loop.start && t < loop.start && loop.end > loop.start) return Math.max(loop.start, loop.end - (loop.start - t));
   return t;
 }
@@ -1632,12 +1722,14 @@ function applyDegrees() {
   refitStrips();
 }
 
-// The size of the notes (per device; a phone starts a little smaller).
+// How the music is laid out (per device): bars per line (2 on a phone, 4
+// on a wider screen, unless picked) and the size of the notes.
 const SCORE_SIZES = { S: 0.82, M: 1, L: 1.2 };
 function scoreLayout() {
   const narrow = matchMedia('(max-width: 600px)').matches;
+  const bpl = Number(localStorage.getItem('scoreBarsPerLine')) || (narrow ? 2 : 4);
   const size = SCORE_SIZES[localStorage.getItem('scoreSize')] ? localStorage.getItem('scoreSize') : 'M';
-  return { zoom: (narrow ? 0.75 : 0.9) * SCORE_SIZES[size], size };
+  return { barsPerLine: bpl, zoom: (narrow ? 0.75 : 0.9) * SCORE_SIZES[size], size };
 }
 function setScoreLayout(key, value) {
   localStorage.setItem(key, String(value));
@@ -1651,6 +1743,7 @@ function setScoreLayout(key, value) {
 }
 function syncScoreLayoutUI() {
   const L = scoreLayout();
+  document.querySelectorAll('[data-bpl]').forEach((b) => b.classList.toggle('on', Number(b.dataset.bpl) === L.barsPerLine));
   document.querySelectorAll('[data-ssize]').forEach((b) => b.classList.toggle('on', b.dataset.ssize === L.size));
 }
 // (the strips' height starts over: the new lines may be shorter)
@@ -2455,6 +2548,15 @@ function wireShell() {
     }
   };
   document.addEventListener('visibilitychange', maybeAutoSync);
+  // count-in: off screen the engine loops on its own again (and back on screen, the app does)
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState !== 'visible') cancelCountIn(); applyEngineParams(); });
+  $('#countIn').checked = countInOn;
+  $('#countIn').onchange = (e) => {
+    countInOn = e.target.checked;
+    localStorage.setItem('countIn', countInOn ? '1' : '0');
+    if (!countInOn) cancelCountIn();
+    applyEngineParams();
+  };
   window.addEventListener('focus', maybeAutoSync);
 
   // The OS releases the screen wake lock when the tab is hidden; re-acquire it
@@ -2504,6 +2606,7 @@ function wireShell() {
     localStorage.setItem('scoreDegrees', showDegrees ? '1' : '0');
     applyDegrees();
   };
+  document.querySelectorAll('[data-bpl]').forEach((b) => (b.onclick = () => setScoreLayout('scoreBarsPerLine', b.dataset.bpl)));
   document.querySelectorAll('[data-ssize]').forEach((b) => (b.onclick = () => setScoreLayout('scoreSize', b.dataset.ssize)));
   $('#scoreSet').onclick = () => scoreSetBar();
   $('#scoreUnpin').onclick = () => scoreUnpin();

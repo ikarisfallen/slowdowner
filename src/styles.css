@@ -318,16 +318,17 @@ kbd { background: var(--panel-2); border: 1px solid var(--line); border-bottom-w
 .diagcopy.hidden { display: none; }
 
 
-/* Sheet music: a strip under the waveform (one long line of music that scrolls
-   sideways, see scoreview.js), our own cursor / picked-bar / sync-pin /
-   marker / degree layer on top of it */
+/* Sheet music: lines of music in a window 2.5 lines tall that scrolls up as
+   the music plays (see scoreview.js), our own cursor / picked-bar / sync-pin /
+   marker / degree layer on top of each line */
 .scorewrap { margin-top: 8px; }
-.scorestrip { position: relative; overflow-x: auto; overflow-y: hidden; background: var(--panel-2);
-  border: 1px solid var(--line); border-radius: 12px; min-height: 40px; touch-action: pan-x;
-  scrollbar-width: none; }
-.scorestrip::-webkit-scrollbar { display: none; }
-.score-inner { position: relative; width: max-content; min-width: 100%; }
-.score-sheet svg { display: block; }
+.scorestrip { position: relative; overflow: hidden; background: var(--panel-2);
+  border: 1px solid var(--line); border-radius: 12px; min-height: 40px; }
+.score-inner { position: relative; }
+.score-work { position: absolute; top: 0; left: 0; visibility: hidden; pointer-events: none; z-index: -1; }
+.score-view { position: relative; overflow: hidden; }
+.score-line { position: absolute; top: 0; left: 0; right: 0; will-change: transform; }
+.score-clip { position: absolute; top: 0; left: 0; right: 0; overflow: hidden; }
 .score-overlay { position: absolute; inset: 0; pointer-events: none; }
 .scorelayout { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; margin-top: 8px; font-size: 13px; }
 .scorelayout.hidden { display: none; }
@@ -362,3 +363,8 @@ kbd { background: var(--panel-2); border: 1px solid var(--line); border-bottom-w
 .score-mark { position: absolute; width: 2px; margin-left: -1px; background: var(--c); opacity: 0.9; }
 .score-mark b { position: absolute; left: 50%; transform: translateX(-50%); min-width: 14px; padding: 2px 3px; border-radius: 4px;
   background: var(--c); color: #10131a; font: 800 10px/1 system-ui, -apple-system, "Segoe UI", sans-serif; text-align: center; }
+
+/* count-in beat number, beside its option */
+.countin-beat { margin-left: auto; min-width: 26px; text-align: center; font-weight: 700; color: #10131a;
+  background: #ffd166; border-radius: 6px; padding: 1px 6px; }
+.countin-beat.hidden { display: none; }

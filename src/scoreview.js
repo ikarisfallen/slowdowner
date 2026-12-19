@@ -1,113 +1,99 @@
-// The sheet music: a MusicXML score drawn on one long horizontal line
-// (OpenSheetMusicDisplay, loaded only when a song has a score), with a cursor,
-// a selected-bar highlight, sync-point pins, markers, the loop and chord
-// degrees drawn on top.
+// The sheet music: a MusicXML score (OpenSheetMusicDisplay, loaded only when
+// a song has a score) laid out in lines like a printed part, in a window two
+// and a half lines tall that scrolls slowly upwards as the music plays, with
+// a cursor, a selected-bar highlight, sync-point pins, markers, the loop and
+// chord degrees drawn on top.
 //
-// While the music plays the line scrolls continuously under a cursor that
-// stays about a quarter of the way in, so your eyes stay put and the notes
-// come to you. The scrolling runs evenly through each bar (busy bars are
-// drawn wider, so they pass a little faster) and is smoothed, so it never
-// jumps; a loop glides back to its start. When the marker loop fits on
-// screen, the music holds still while you loop. Scrolling by hand pauses the
-// following for a few seconds.
+// The scrolling follows the music: while a line plays it rises one line
+// height, so the line you're reading drifts from the middle of the window to
+// the top and the next line is fully in view before you get to it. It's
+// smoothed, so it never jumps; a loop glides back up to its start. When the
+// marker loop fits in two lines, those two hold still while you loop.
+//
+// Lines hold a set number of bars (barsPerLine, so 4-bar phrases line up)
+// stretched to the full width. OSMD draws a batch of lines at a time (one
+// "chunk", much cheaper than a line at a time), and each line is cut out of
+// that drawing. A crowded bar (say the first, with its time signature and
+// tempo) can get a line of its own.
 //
 // Positions inside a written bar are quarter notes from its start; the cursor
 // is placed between the notes' drawn positions (so it lands on each note when
 // it sounds, whatever the spacing).
-//
-// Only a window of bars is drawn (a long piece takes seconds to draw whole on
-// a phone): WINDOW bars from a little behind the cursor, redrawn further on
-// when fewer than AHEAD bars are left after it (or it jumps out), with the
-// cursor's bar kept at the same spot on screen.
 
-const WINDOW = 32, AHEAD = 8, BEHIND = 3;
-const SPOT = 0.2; // where the cursor aims to sit, as a share of the width (it trails a little)
-const GLIDE_MS = 140; // how quickly the scrolling catches up (smoothing)
+const LINES_PER_CHUNK = 8;
+const KEEP_CHUNKS = 6;
+const SHOWN_LINES = 2.5;
+const GLIDE_MS = 160; // how quickly the scrolling catches up (smoothing)
 
 let osmdLib = null;
 const loadLib = () => (osmdLib ??= import('opensheetmusicdisplay'));
 
+const el = (tag, cls) => { const e = document.createElement(tag); if (cls) e.className = cls; return e; };
+
 export class ScoreView {
   constructor(host, { onTap } = {}) {
-    this.host = host; // scrolls horizontally
+    this.host = host;
     this.onTap = onTap;
-    this.inner = document.createElement('div');
-    this.inner.className = 'score-inner';
-    this.sheet = document.createElement('div');
-    this.sheet.className = 'score-sheet';
-    this.overlay = document.createElement('div');
-    this.overlay.className = 'score-overlay';
-    this.cursor = document.createElement('div');
-    this.cursor.className = 'score-cursor hidden';
-    this.sel = document.createElement('div');
-    this.sel.className = 'score-sel hidden';
-    this.pins = document.createElement('div');
-    this.loopEls = document.createElement('div');
-    this.degEls = document.createElement('div');
-    this.markEls = document.createElement('div');
-    this.overlay.append(this.loopEls, this.sel, this.markEls, this.pins, this.degEls, this.cursor);
-    this.inner.append(this.sheet, this.overlay);
+    this.inner = el('div', 'score-inner');
+    this.work = el('div', 'score-work'); // where OSMD draws (out of sight)
+    this.view = el('div', 'score-view'); // the window the lines scroll through
+    this.cursor = el('div', 'score-cursor hidden');
+    this.sel = el('div', 'score-sel hidden');
+    this.inner.append(this.work, this.view);
     host.append(this.inner);
     this.osmd = null;
-    this.geo = []; // per written bar: { x0, x1, pts: [[q, x]], lenQ } in px
-    this.top = 0;
-    this.bottom = 0;
-    this._userScrollAt = 0;
+    this.chunks = new Map();
+    this.slots = new Map(); // line key → { el, clip, overlay, loop, marks, pins, degs, line }
     this._token = 0;
-    this._ourScroll = false;
-    this._scrollX = null; // where the smoothed scrolling is (px)
+    this._lineH = 0;
+    this._anchor = null; // the line the scroll position is measured from
+    this._u = 0; // scroll position, in lines, relative to the anchor
     this._lastFollow = 0;
-    this.layout = { zoom: 0.9 };
+    this.layout = { barsPerLine: 4, zoom: 0.9 };
 
-    host.addEventListener('scroll', () => {
-      if (this._ourScroll) { this._ourScroll = false; return; }
-      this._userScrollAt = Date.now();
-      this._scrollX = null; // (picks up from wherever you left it)
-      // scrolled by hand to an end of the drawn bars: draw the next / previous stretch
-      clearTimeout(this._edgeTimer);
-      this._edgeTimer = setTimeout(() => this._scrolledToEdge(), 150);
-    }, { passive: true });
-    // a tap (not a scroll) on a bar
+    // a tap on a bar
     let down = null;
-    host.addEventListener('pointerdown', (e) => { down = { x: e.clientX, y: e.clientY, s: host.scrollLeft }; });
+    host.addEventListener('pointerdown', (e) => { down = { x: e.clientX, y: e.clientY }; });
     host.addEventListener('pointerup', (e) => {
       if (!down) return;
-      const moved = Math.abs(e.clientX - down.x) > 8 || Math.abs(e.clientY - down.y) > 8 || Math.abs(host.scrollLeft - down.s) > 4;
+      const moved = Math.abs(e.clientX - down.x) > 8 || Math.abs(e.clientY - down.y) > 8;
       down = null;
       if (moved) return;
-      const r = this.inner.getBoundingClientRect();
-      const hit = this.barAtX(e.clientX - r.left);
+      const s = [...this.slots.values()].find((t) => t.el.contains(e.target));
+      if (!s) return;
+      const r = s.el.getBoundingClientRect();
+      const hit = this._barAtX(s.line, e.clientX - r.left);
       if (hit) this.onTap?.(hit);
     });
     host.addEventListener('pointercancel', () => (down = null));
+
+    // a new width (turning the phone, resizing the window): lay the lines out again
+    this._w = 0;
+    new ResizeObserver(() => {
+      const w = this.inner.clientWidth;
+      if (!this.osmd || !w || (Math.abs(w - this._w) < 2 && this._anchor)) return;
+      clearTimeout(this._resizeTimer);
+      this._resizeTimer = setTimeout(() => this._relayout(), 200);
+    }).observe(host);
   }
 
-  // { zoom }: how big the music is.
+  // { barsPerLine, zoom }: how many bars on a line, and how big the music is.
   setLayout(layout) {
-    if (layout.zoom === this.layout.zoom) return;
-    this.layout = { ...layout };
-    if (!this._win) return;
-    this.osmd.zoom = this.layout.zoom;
-    this._maxH = 0;
-    this.sheet.style.minHeight = '';
-    const m = this._cur?.m ?? this._selM ?? this._win[0] + BEHIND;
-    this._drawWindow(m - BEHIND);
-    this._scrollX = null;
-    if (this._cur) this._follow(true);
-    else if (this.geo[m]) this._scrollTo(this.geo[m].x0 - this.host.clientWidth * SPOT);
+    if (layout.barsPerLine === this.layout.barsPerLine && layout.zoom === this.layout.zoom) return;
+    this.layout = { barsPerLine: layout.barsPerLine, zoom: layout.zoom };
+    if (this.osmd) this._relayout();
   }
 
-  // Draw the score. lenQ: each written bar's length in quarter notes.
+  // Load the score. lenQ: each written bar's length in quarter notes.
   // Resolves false when cleared (or loaded again) before it finished.
   async load(xmlText, lenQ) {
     const token = ++this._token;
     const { OpenSheetMusicDisplay } = await loadLib();
     if (token !== this._token) return false;
-    this.sheet.innerHTML = '';
-    this.osmd = new OpenSheetMusicDisplay(this.sheet, {
+    this.work.innerHTML = '';
+    const osmd = new OpenSheetMusicDisplay(this.work, {
       autoResize: false,
       backend: 'svg',
-      renderSingleHorizontalStaffline: true,
       drawTitle: false, drawSubtitle: false, drawComposer: false, drawLyricist: false, drawCredits: false,
       drawPartNames: false, drawPartAbbreviations: false,
       drawMeasureNumbers: true,
@@ -117,250 +103,332 @@ export class ScoreView {
       pageBackgroundColor: '#00000000',
       disableCursor: true, // we draw our own
     });
-    this.osmd.setLogLevel('error');
-    const R = this.osmd.EngravingRules;
+    osmd.setLogLevel('error');
+    const R = osmd.EngravingRules;
     R.PageTopMargin = 1;
     R.PageBottomMargin = 1;
     R.PageLeftMargin = 1;
     R.PageRightMargin = 1;
-    // one line however long the piece (OSMD wraps a "single" line at 32767 px)
-    R.SheetMaximumWidth = 3e6;
-    const osmd = this.osmd;
+    this.osmd = osmd;
     await osmd.load(xmlText);
     if (token !== this._token || osmd !== this.osmd) return false;
-    this.osmd.zoom = this.layout.zoom;
     this.lenQ = lenQ;
     const src = osmd.Sheet.SourceMeasures;
     this.count = src.length;
     this.implicit = !!src[0]?.ImplicitMeasure; // (OSMD counts a pickup bar differently)
-    this._win = null;
-    this._drawWindow(0);
+    this._relayout(0);
     return true;
   }
 
-  // Draw written bars from start (WINDOW of them, or what's left).
-  _drawWindow(start) {
-    const n = this.count;
-    const a = Math.max(0, Math.min(start, n - WINDOW)), b = Math.min(n - 1, a + WINDOW - 1);
-    const R = this.osmd.EngravingRules;
+  get ready() {
+    return !!this.osmd && !!this._anchor;
+  }
+
+  // ---- lines ----
+
+  // Written bars [a, b] of chunk c. Chunks start on a line boundary (a pickup
+  // bar goes with the first).
+  _chunkRange(c) {
+    const off = this.implicit ? 1 : 0, per = this.layout.barsPerLine * LINES_PER_CHUNK;
+    const a = c === 0 ? 0 : off + c * per;
+    return [a, Math.min(this.count - 1, off + (c + 1) * per - 1)];
+  }
+  _chunkOf(m) {
+    const off = this.implicit ? 1 : 0, per = this.layout.barsPerLine * LINES_PER_CHUNK;
+    return Math.max(0, Math.floor((m - off) / per));
+  }
+
+  _chunk(c) {
+    if (c < 0 || this._chunkRange(c)[0] > this.count - 1) return null;
+    let ch = this.chunks.get(c);
+    if (ch) { this.chunks.delete(c); this.chunks.set(c, ch); return ch; } // (most recently used last)
+    ch = this._drawChunk(c);
+    if (!ch.svg) return ch; // (not kept: drawn properly once there's room)
+    this.chunks.set(c, ch);
+    for (const k of this.chunks.keys()) {
+      if (this.chunks.size <= KEEP_CHUNKS) break;
+      if (![...this.slots.values()].some((s) => s.line.c === k)) this.chunks.delete(k);
+    }
+    return ch;
+  }
+
+  // Draw chunk c and cut it into lines, measuring everything we draw on top.
+  _drawChunk(c) {
+    const osmd = this.osmd, R = osmd.EngravingRules;
+    const [a, b] = this._chunkRange(c);
+    this._w = this.inner.clientWidth;
+    this.work.style.width = `${this._w}px`;
+    osmd.zoom = this.layout.zoom;
+    R.RenderXMeasuresPerLineAkaSystem = this.layout.barsPerLine;
+    R.StretchLastSystemLine = b < this.count - 1; // (the piece's last line keeps its natural width)
     R.MinMeasureToDrawIndex = a;
     R.MaxMeasureToDrawIndex = b;
     R.MinMeasureToDrawNumber = this.implicit ? a : a + 1;
     R.MaxMeasureToDrawNumber = this.implicit ? b : b + 1;
-    this.osmd.render();
-    this._win = [a, b];
-    this._measure(this.lenQ);
-    // the drawing's height only grows (so the page below doesn't jump about)
-    this._maxH = Math.max(this._maxH || 0, this.sheet.offsetHeight);
-    this.sheet.style.minHeight = `${this._maxH}px`;
-    // put back what's drawn on top
-    this._loopKey = null;
-    this.setLoop(this._loopSpans || []);
-    this.setDegrees(this._degInfo || null); // (before the markers: their tags go under the degrees)
-    this.setMarks(this._marks || []);
-    this.setPins(this._pinMs || []);
-    this._showSelected();
-    if (this._cur) this._placeCursor();
-  }
-
-  // Make sure bar m is drawn with AHEAD bars after it, keeping it where it is on screen.
-  _ensure(m) {
-    if (!this._win || m == null || m < 0 || m >= this.count) return;
-    const [a, b] = this._win;
-    if (m >= a && (m + AHEAD <= b || b === this.count - 1)) return;
-    const g = this.geo[m];
-    const spot = g ? g.x0 - this.host.scrollLeft : null;
-    const smooth = g && this._scrollX != null ? g.x0 - this._scrollX : null;
-    this._drawWindow(m - BEHIND);
-    const g2 = this.geo[m];
-    if (spot != null && g2) this._scrollTo(g2.x0 - spot);
-    if (smooth != null && g2) this._scrollX = g2.x0 - smooth; // (the smoothing carries on from the same spot)
-  }
-
-  _scrollTo(x) {
-    const target = Math.max(0, x);
-    if (Math.abs(target - this.host.scrollLeft) > 0.5) { this._ourScroll = true; this.host.scrollLeft = target; }
-  }
-
-  _scrolledToEdge() {
-    if (!this._win) return;
-    const [a, b] = this._win, h = this.host;
-    const left = this.barAtX(h.scrollLeft + 4)?.m;
-    if (left == null) return;
-    if (b < this.count - 1 && h.scrollLeft + h.clientWidth >= this.inner.scrollWidth - 30) {
-      const spot = this.geo[left].x0 - h.scrollLeft;
-      this._drawWindow(left);
-      if (this.geo[left]) this._scrollTo(this.geo[left].x0 - spot);
-    } else if (a > 0 && h.scrollLeft <= 30) {
-      const spot = this.geo[left].x0 - h.scrollLeft;
-      this._drawWindow(left - (WINDOW - AHEAD));
-      if (this.geo[left]) this._scrollTo(this.geo[left].x0 - spot);
-    }
-  }
-
-  // Bar positions (px, relative to .score-inner) from OSMD's layout, in OSMD
-  // units of 10 px at zoom 1.
-  _measure(lenQ) {
-    const svg = this.sheet.querySelector('svg');
-    if (!svg || !this.osmd?.GraphicSheet) { this.geo = []; return; }
-    const ir = this.inner.getBoundingClientRect(), sr = svg.getBoundingClientRect();
-    const ox = sr.left - ir.left, oy = sr.top - ir.top, unit = 10 * this.osmd.zoom;
-    this._ox = ox;
-    this._svgBottom = oy + sr.height;
-    let top = Infinity, bottom = -Infinity;
-    const [wa, wb] = this._win || [0, Infinity];
-    this.geo = this.osmd.GraphicSheet.MeasureList.map((staves, i) => {
-      if (i < wa || i > wb) return null;
-      const gms = (staves || []).filter(Boolean);
-      const gm = gms[0];
-      if (!gm) return null;
-      const ps = gm.PositionAndShape, a = ps.AbsolutePosition;
-      const x0 = ox + a.x * unit, x1 = x0 + ps.Size.width * unit;
-      for (const g of gms) {
-        const y = oy + g.PositionAndShape.AbsolutePosition.y * unit;
+    // (not laid out yet: nothing to draw; a width arriving lays it out again)
+    if (!this._w) return { c, svg: null, lines: [] };
+    osmd.render();
+    const svg = this.work.querySelector('svg');
+    if (!svg) return { c, svg: null, lines: [] };
+    const unit = 10 * osmd.zoom;
+    const wr = this.work.getBoundingClientRect(), sr = svg.getBoundingClientRect();
+    const ox = sr.left - wr.left, oy = sr.top - wr.top;
+    const GS = osmd.GraphicSheet;
+    const index = new Map();
+    GS.MeasureList.forEach((staves, i) => (staves || []).forEach((g) => g && index.set(g, i)));
+    const systems = GS.MusicPages[0]?.MusicSystems || [];
+    const lines = systems.map((sys, k) => {
+      const ps = sys.PositionAndShape, sy = ps.AbsolutePosition.y;
+      const y0 = oy + (sy + ps.BorderMarginTop) * unit - 2;
+      const bottom = oy + (sy + ps.BorderMarginBottom) * unit;
+      const line = { c, k, key: `${c}:${k}`, y0, h: bottom - y0 + 2, geo: new Map(), a: Infinity, b: -Infinity, lenQ: 0 };
+      // the staves (top line of the first to bottom line of the last): what
+      // the cursor, the loop shading and the picked bar cover
+      let top = Infinity, bot = -Infinity;
+      for (const st of sys.StaffLines || []) {
+        const y = oy + st.PositionAndShape.AbsolutePosition.y * unit - y0;
         top = Math.min(top, y);
-        bottom = Math.max(bottom, y + 4 * unit); // (the staff's five lines)
+        bot = Math.max(bot, y + 4 * unit);
       }
-      const len = lenQ?.[i] ?? 4;
-      const pts = [];
-      const byQ = new Map();
-      // a bar holding just a (centred) whole-bar rest: run the cursor evenly
-      // from the bar's start instead of jumping to the middle
-      const entries = gm.staffEntries || [];
-      const lone = entries.length === 1 &&
-        entries[0].graphicalVoiceEntries.flatMap((v) => v.notes).every((n) => n.sourceNote.isRest());
-      for (const se of lone ? [] : entries) {
-        const q = se.relInMeasureTimestamp.RealValue * 4;
-        const x = ox + se.PositionAndShape.AbsolutePosition.x * unit;
-        if (!byQ.has(q) || x < byQ.get(q)) byQ.set(q, x);
+      for (const col of sys.GraphicalMeasures) {
+        const gms = (col || []).filter(Boolean), gm = gms[0];
+        const m = index.get(gm);
+        if (gm == null || m == null) continue;
+        line.a = Math.min(line.a, m);
+        line.b = Math.max(line.b, m);
+        const g = this._barGeo(gm, m, ox, unit);
+        g.q0 = line.lenQ; // (where the bar starts in the line, in quarter notes)
+        line.lenQ += g.lenQ;
+        line.geo.set(m, g);
       }
-      const start = x0 + (gm.beginInstructionsWidth || 0) * unit;
-      if (!byQ.has(0)) pts.push([0, start]);
-      for (const [q, x] of [...byQ].sort((p, r) => p[0] - r[0])) if (q < len) pts.push([q, x]);
-      pts.push([len, x1]);
-      return { x0, x1, pts, lenQ: len };
-    });
-    this.top = isFinite(top) ? top : 0;
-    this.bottom = isFinite(bottom) ? bottom : 60;
-    const pad = 1.5 * unit;
-    for (const el of [this.cursor, this.sel]) {
-      el.style.top = `${this.top - pad}px`;
-      el.style.height = `${this.bottom - this.top + 2 * pad}px`;
+      line.top = isFinite(top) ? top : 0;
+      line.bottom = isFinite(bot) ? bot : 40;
+      line.pad = 1.5 * unit;
+      line.degY = bottom - y0 + 0.4 * unit; // the degree row, under everything in the line
+      return line;
+    }).filter((l) => l.geo.size);
+    if (this._degInfo) this._degrees(lines, systems, index, ox, unit);
+    for (const l of lines) this._lineH = Math.max(this._lineH, l.h + this._below(l));
+    return { c, svg: svg.cloneNode(true), lines };
+  }
+
+  // Bar m's left / right edges and where its notes sit, in px.
+  _barGeo(gm, m, ox, unit) {
+    const ps = gm.PositionAndShape;
+    const x0 = ox + ps.AbsolutePosition.x * unit, x1 = x0 + ps.Size.width * unit;
+    const len = this.lenQ?.[m] ?? 4;
+    const pts = [], byQ = new Map();
+    // a bar holding just a (centred) whole-bar rest: run the cursor evenly
+    // from the bar's start instead of jumping to the middle
+    const entries = gm.staffEntries || [];
+    const lone = entries.length === 1 &&
+      entries[0].graphicalVoiceEntries.flatMap((v) => v.notes).every((n) => n.sourceNote.isRest());
+    for (const se of lone ? [] : entries) {
+      const q = se.relInMeasureTimestamp.RealValue * 4;
+      const x = ox + se.PositionAndShape.AbsolutePosition.x * unit;
+      if (!byQ.has(q) || x < byQ.get(q)) byQ.set(q, x);
     }
-    this._pad = pad;
+    const start = x0 + (gm.beginInstructionsWidth || 0) * unit;
+    if (!byQ.has(0)) pts.push([0, start]);
+    for (const [q, x] of [...byQ].sort((p, r) => p[0] - r[0])) if (q < len) pts.push([q, x]);
+    pts.push([len, x1]);
+    return { x0, x1, pts, lenQ: len };
   }
 
-  // x of q quarter notes into drawn bar m, a bar's very start / end at its edges
-  _edgeX(m, q) {
-    const g = this.geo[m];
-    if (!g) return null;
-    if (q <= 1e-6) return g.x0;
-    if (q >= g.lenQ - 1e-6) return g.x1;
-    return this.xAt(m, q);
+  // Chord degree labels for each line: under each note, in a row below the
+  // line (more than one row where notes sound together).
+  _degrees(lines, systems, index, ox, unit) {
+    const info = this._degInfo, tieText = new Map();
+    for (const line of lines) {
+      const sys = systems[line.k];
+      const items = [];
+      let stack = 1;
+      for (const col of sys.GraphicalMeasures) {
+        const gm = col?.[0]; // the top staff
+        const m = index.get(gm);
+        if (gm == null || m == null) continue;
+        for (const se of gm.staffEntries || []) {
+          const q = se.relInMeasureTimestamp.RealValue * 4;
+          const labels = [];
+          for (const gve of se.graphicalVoiceEntries || []) {
+            for (const gn of gve.notes) {
+              const n = gn.sourceNote;
+              if (!n || n.isRest() || !n.Pitch) continue;
+              const ht = n.Pitch.getHalfTone(), pc = ((ht % 12) + 12) % 12;
+              const d = info(m, q, pc);
+              if (!d) continue;
+              // a tied-over note: only labelled again if the chord changed under it
+              const tie = n.NoteTie, cont = tie && tie.StartNote !== n;
+              if (cont && tieText.get(tie) === d.text) continue;
+              if (tie) tieText.set(tie, d.text);
+              const ps = gn.PositionAndShape;
+              const x = ox + (ps.AbsolutePosition.x + (ps.BorderLeft + ps.BorderRight) / 2) * unit;
+              labels.push({ text: d.text, x, ht });
+            }
+          }
+          labels.sort((p, r) => r.ht - p.ht); // top note first
+          stack = Math.max(stack, labels.length);
+          labels.forEach((l, k) => items.push({ text: l.text, x: l.x, row: k }));
+        }
+      }
+      line.degs = items;
+      line.degStack = items.length ? stack : 0;
+    }
   }
 
-  // Shade the loop: spans [{ m, q0, q1 }] of written bars (a loop over a
-  // repeat can cover bars that aren't side by side).
-  setLoop(spans) {
-    this._loopSpans = spans;
-    const key = JSON.stringify(spans);
-    if (key === this._loopKey) return;
-    this._loopKey = key;
-    const top = this.top - this._pad, h = this.bottom - this.top + 2 * this._pad;
-    this.loopEls.innerHTML = spans.map(({ m, q0, q1 }) => {
-      const x0 = this._edgeX(m, q0), x1 = this._edgeX(m, q1);
-      return x0 != null && x1 > x0 ? `<i class="score-loop" style="left:${x0.toFixed(1)}px;width:${(x1 - x0).toFixed(1)}px;top:${top.toFixed(1)}px;height:${h.toFixed(1)}px"></i>` : '';
-    }).join('');
+  // Room under a line for its degree rows and the marker tags.
+  _below(line) {
+    return (line.degStack ? 6 + line.degStack * 12 : 0) + 22;
   }
 
-  // The loop's drawn extent [x0, x1] when it fits on screen, else null.
-  _loopFrame() {
+  _lineOf(m) {
+    if (m == null || m < 0 || m >= this.count) return null;
+    const ch = this._chunk(this._chunkOf(m));
+    return ch?.lines.find((l) => m >= l.a && m <= l.b) || null;
+  }
+  _next(line) {
+    if (!line) return null;
+    const ch = this._chunk(line.c);
+    return ch?.lines[line.k + 1] || this._chunk(line.c + 1)?.lines[0] || null;
+  }
+  _prev(line) {
+    if (!line) return null;
+    if (line.k > 0) return this._chunk(line.c)?.lines[line.k - 1] || null;
+    const ch = this._chunk(line.c - 1);
+    return ch ? ch.lines[ch.lines.length - 1] : null;
+  }
+  // The line j lines after (or before, j < 0) line L.
+  _step(L, j) {
+    let l = L;
+    for (let i = 0; l && i < Math.abs(j); i++) l = j > 0 ? this._next(l) : this._prev(l);
+    return l;
+  }
+  // How many lines on from a to b (searching a few each way), or null.
+  _dist(a, b, max = 8) {
+    if (!a || !b) return null;
+    if (a.key === b.key) return 0;
+    let f = a, r = a;
+    for (let i = 1; i <= max; i++) {
+      f = f && this._next(f);
+      if (f?.key === b.key) return i;
+      r = r && this._prev(r);
+      if (r?.key === b.key) return -i;
+    }
+    return null;
+  }
+
+  // Lay out again from scratch (new width, bars per line, size or degrees),
+  // around what's being read.
+  _relayout(m) {
+    if (!this.osmd) return;
+    const at = m ?? this._cur?.m ?? this._selM ?? this._anchor?.a ?? 0;
+    for (const s of this.slots.values()) s.el.remove();
+    this.slots.clear();
+    this.chunks.clear();
+    this._lineH = 0;
+    this._anchor = null;
+    this._focus(at, true);
+  }
+
+  // ---- scrolling ----
+
+  // Bring bar m's line into view (straight there when snap).
+  _focus(m, snap) {
+    const L = this._lineOf(m);
+    if (!L) return;
+    const target = this._target(L, 0);
+    this._scrollTo(target.anchor, target.u, snap);
+  }
+
+  // Where the window should be for reading line L at fraction f of it:
+  // { anchor, u }. The line's top sits at (1 − u) line heights from the top
+  // of the window, so it rises from one line down to the top as it plays.
+  _target(L, f) {
+    const loop = this._loopLines();
+    if (loop && loop.some((l) => l.key === L.key)) return { anchor: loop[0], u: 0.75 }; // (the loop's lines, held still)
+    let u = f;
+    if (!this._prev(L)) u = Math.max(u, 1); // (the first line starts at the top)
+    return { anchor: L, u };
+  }
+
+  _scrollTo(anchor, u, snap) {
+    if (!snap && this._anchor && anchor.key !== this._anchor.key) {
+      const d = this._dist(this._anchor, anchor);
+      if (d == null) snap = true;
+      else this._u -= d; // (same place on screen, measured from the new anchor)
+    }
+    this._anchor = anchor;
+    const t = performance.now(), dt = t - this._lastFollow;
+    this._lastFollow = t;
+    if (snap || dt > 250) this._u = u;
+    else this._u += (u - this._u) * (1 - Math.exp(-dt / GLIDE_MS));
+    this._render();
+  }
+
+  // Put the lines in the window where the scroll position says.
+  _render() {
+    const A = this._anchor, H = this._lineH;
+    if (!A || !H) return;
+    this.view.style.height = `${(SHOWN_LINES * H).toFixed(1)}px`;
+    const want = new Map();
+    for (let j = Math.ceil(this._u - 2 + 1e-6); j <= Math.floor(this._u + SHOWN_LINES - 1); j++) {
+      const line = this._step(A, j);
+      if (line) want.set(line.key, { line, y: (j - this._u + 1) * H });
+    }
+    for (const [key, s] of this.slots) if (!want.has(key)) { s.el.remove(); this.slots.delete(key); }
+    for (const [key, { line, y }] of want) {
+      let s = this.slots.get(key);
+      if (!s) { s = this._slot(line); this.slots.set(key, s); }
+      if (s.h !== H) { s.h = H; s.el.style.height = `${H}px`; }
+      s.el.style.transform = `translateY(${y.toFixed(1)}px)`;
+    }
+    this._placeCursor();
+    this._showSelected();
+    // draw the next stretch before it's needed
+    const ahead = this._chunkOf(A.b) + 1;
+    if (A.k >= (this.chunks.get(A.c)?.lines.length ?? 99) - 4 && !this.chunks.has(ahead) && !this._prefetch) {
+      this._prefetch = setTimeout(() => { this._prefetch = 0; if (this.osmd) this._chunk(ahead); }, 30);
+    }
+  }
+
+  _slot(line) {
+    const s = { el: el('div', 'score-line'), clip: el('div', 'score-clip'), overlay: el('div', 'score-overlay'), line };
+    s.loop = el('div'); s.marks = el('div'); s.pins = el('div'); s.degs = el('div');
+    s.overlay.append(s.loop, s.marks, s.pins, s.degs);
+    s.el.append(s.clip, s.overlay);
+    const svg = this.chunks.get(line.c).svg.cloneNode(true);
+    svg.style.position = 'absolute';
+    svg.style.left = '0';
+    svg.style.top = `${-line.y0}px`;
+    s.clip.append(svg);
+    s.clip.style.height = `${line.h}px`;
+    this.view.append(s.el);
+    this._paintLoop(s);
+    this._paintDegs(s);
+    this._paintMarks(s);
+    this._paintPins(s);
+    return s;
+  }
+
+  // The lines the marker loop covers, if it fits in two (top first).
+  _loopLines() {
     const spans = this._loopSpans;
     if (!spans?.length) return null;
-    let x0 = Infinity, x1 = -Infinity;
-    for (const { m, q0, q1 } of spans) {
-      const a = this._edgeX(m, q0), b = this._edgeX(m, q1);
-      if (a == null || b == null) return null;
-      x0 = Math.min(x0, a);
-      x1 = Math.max(x1, b);
+    const byKey = new Map();
+    for (const { m } of spans) {
+      const l = this._lineOf(m);
+      if (l) byKey.set(l.key, l);
+      if (byKey.size > 2) return null;
     }
-    return x1 - x0 <= this.host.clientWidth * 0.92 ? [x0, x1] : null;
+    if (!byKey.size) return null;
+    const ls = [...byKey.values()].sort((x, y) => x.a - y.a);
+    return ls.length === 1 || this._dist(ls[0], ls[1], 1) === 1 ? ls : null; // (two lines must be neighbours)
   }
 
-  // Markers: [{ m, q, color, label }] as coloured lines with their number in
-  // a row of its own under the degrees (clear of the notes).
-  setMarks(marks) {
-    this._marks = marks;
-    if (!this.osmd) { this.markEls.innerHTML = ''; return; }
-    const top = this.top - this._pad, tagY = this._tagRowY(), h = tagY - top;
-    this.markEls.innerHTML = marks.map(({ m, q, color, label }) => {
-      const x = this._edgeX(m, q);
-      return x == null ? '' : `<i class="score-mark" style="left:${x.toFixed(1)}px;top:${top.toFixed(1)}px;height:${h.toFixed(1)}px;--c:${color}"><b style="top:${h.toFixed(1)}px">${label}</b></i>`;
-    }).join('');
-  }
-  // Below the music, under the degree row when there is one.
-  _tagRowY() {
-    const base = this._svgBottom - 10 * this.osmd.zoom * 0.6;
-    return this.degEls.childElementCount ? base + (this._degStack || 1) * 12 + 3 : base + 3;
-  }
-  // Room under the music for the degree row and the marker tags.
-  _fitBottom() {
-    const deg = this.degEls.childElementCount ? 8 + (this._degStack || 1) * 12 : 0;
-    this.inner.style.paddingBottom = `${deg + 20}px`;
-  }
+  // ---- what's drawn on top ----
 
-  // Chord degrees: a label under each note, in a row below the music.
-  // info(m, q, pc) → { text } or null (no chord there); null instead of a
-  // function hides them.
-  setDegrees(info) {
-    this._degInfo = info;
-    this.degEls.innerHTML = '';
-    this._degStack = 1;
-    if (!info || !this.osmd?.GraphicSheet) { if (this.osmd) { this._fitBottom(); this.setMarks(this._marks || []); } return; }
-    const unit = 10 * this.osmd.zoom, y = this._svgBottom - unit * 0.6;
-    const tieText = new Map();
-    const html = [];
-    let stack = 1;
-    this.osmd.GraphicSheet.MeasureList.forEach((staves, m) => {
-      const gm = staves?.[0]; // the top staff
-      if (!gm || !this.geo[m]) return; // (drawn bars only)
-      for (const se of gm.staffEntries || []) {
-        const q = se.relInMeasureTimestamp.RealValue * 4;
-        const labels = [];
-        for (const gve of se.graphicalVoiceEntries || []) {
-          for (const gn of gve.notes) {
-            const n = gn.sourceNote;
-            if (!n || n.isRest() || !n.Pitch) continue;
-            const ht = n.Pitch.getHalfTone(), pc = ((ht % 12) + 12) % 12;
-            const d = info(m, q, pc);
-            if (!d) continue;
-            // a tied-over note: only labelled again if the chord changed under it
-            const tie = n.NoteTie, cont = tie && tie.StartNote !== n;
-            if (cont && tieText.get(tie) === d.text) continue;
-            if (tie) tieText.set(tie, d.text);
-            const ps = gn.PositionAndShape;
-            const x = this._ox + (ps.AbsolutePosition.x + (ps.BorderLeft + ps.BorderRight) / 2) * unit;
-            labels.push({ ...d, x, ht });
-          }
-        }
-        labels.sort((a, b) => b.ht - a.ht); // top note first
-        stack = Math.max(stack, labels.length);
-        labels.forEach((l, k) => html.push(
-          `<i class="score-deg" style="left:${l.x.toFixed(1)}px;top:${(y + k * 12).toFixed(1)}px">${l.text}</i>`));
-      }
-    });
-    this.degEls.innerHTML = html.join('');
-    this._degStack = stack;
-    this._fitBottom();
-    this.setMarks(this._marks || []); // (their tags sit under this row)
-  }
-
-  get ready() {
-    return !!this._win;
-  }
-
-  xAt(m, q) {
-    const g = this.geo[m];
+  _x(line, m, q) {
+    const g = line?.geo.get(m);
     if (!g) return null;
     const P = g.pts;
     if (q <= P[0][0]) return P[0][1];
@@ -372,12 +440,19 @@ export class ScoreView {
     }
     return P[P.length - 1][1];
   }
+  // x of q quarter notes into bar m, a bar's very start / end at its edges
+  _edgeX(line, m, q) {
+    const g = line?.geo.get(m);
+    if (!g) return null;
+    if (q <= 1e-6) return g.x0;
+    if (q >= g.lenQ - 1e-6) return g.x1;
+    return this._x(line, m, q);
+  }
 
-  // The written bar under x (px in .score-inner), and the position in it.
-  barAtX(x) {
-    for (let m = 0; m < this.geo.length; m++) {
-      const g = this.geo[m];
-      if (!g || x < g.x0 || x > g.x1) continue;
+  // The bar under x (px in a line), and the position in it.
+  _barAtX(line, x) {
+    for (const [m, g] of line.geo) {
+      if (x < g.x0 || x > g.x1) continue;
       const P = g.pts;
       let q = 0;
       for (let k = 1; k < P.length; k++) {
@@ -393,104 +468,137 @@ export class ScoreView {
     return null;
   }
 
-  // Cursor at q quarter notes into written bar m (null hides it); the line
-  // scrolls to keep it at its spot (unless you scrolled by hand in the last 3 s).
-  setCursor(m, q) {
-    this._cur = m == null ? null : { m, q };
-    if (m != null) this._ensure(m);
-    this._placeCursor();
-    this._follow();
+  // Shade the loop: spans [{ m, q0, q1 }] of written bars (a loop over a
+  // repeat can cover bars that aren't side by side).
+  setLoop(spans) {
+    const key = JSON.stringify(spans);
+    if (key === this._loopKey) return;
+    this._loopKey = key;
+    this._loopSpans = spans;
+    for (const s of this.slots.values()) this._paintLoop(s);
   }
-  _placeCursor() {
-    const x = this._cur ? this.xAt(this._cur.m, this._cur.q) : null;
-    if (x == null) { this.cursor.classList.add('hidden'); return; }
-    this.cursor.classList.remove('hidden');
-    this.cursor.style.transform = `translateX(${x.toFixed(1)}px)`;
-  }
-
-  // Scroll towards where the cursor's spot should be. The target runs evenly
-  // through each bar (not note to note), and the scrolling eases towards it;
-  // after a pause (no call for a while) it goes straight there.
-  _follow(now = false) {
-    const c = this._cur, g = c && this.geo[c.m];
-    if (!g) return;
-    const w = this.host.clientWidth;
-    const t = performance.now(), dt = t - this._lastFollow;
-    this._lastFollow = t;
-    if (Date.now() - this._userScrollAt < 3000) return;
-    let target;
-    const frame = this._loopFrame();
-    const x = g.x0 + (Math.min(Math.max(c.q, 0), g.lenQ) / g.lenQ) * (g.x1 - g.x0);
-    if (frame && x >= frame[0] - 1 && x <= frame[1] + 1) {
-      // the loop fits: hold it still, a little in from the left
-      target = frame[0] - Math.min(w * SPOT, (w - (frame[1] - frame[0])) / 2);
-    } else {
-      target = x - w * SPOT;
-    }
-    target = Math.max(0, Math.min(target, this.inner.scrollWidth - w));
-    if (now || this._scrollX == null || dt > 250) this._scrollX = target;
-    else this._scrollX += (target - this._scrollX) * (1 - Math.exp(-dt / GLIDE_MS));
-    this._scrollTo(this._scrollX);
+  _paintLoop(s) {
+    const L = s.line;
+    s.loop.innerHTML = (this._loopSpans || []).map(({ m, q0, q1 }) => {
+      const x0 = this._edgeX(L, m, q0), x1 = this._edgeX(L, m, q1);
+      const top = L.top - L.pad, h = L.bottom - L.top + 2 * L.pad;
+      return x0 != null && x1 > x0 ? `<i class="score-loop" style="left:${x0.toFixed(1)}px;width:${(x1 - x0).toFixed(1)}px;top:${top.toFixed(1)}px;height:${h.toFixed(1)}px"></i>` : '';
+    }).join('');
   }
 
-  // Back to the first bar (force: even if you scrolled by hand just now).
-  showStart(force = false) {
-    if (!this._win) return;
-    if (!force && Date.now() - this._userScrollAt < 3000) return;
-    if (this._win[0] > 0) this._drawWindow(0);
-    this._scrollX = 0;
-    this._scrollTo(0);
+  // Markers: [{ m, q, color, label }] as coloured lines with their number in
+  // a row of their own under the degrees (clear of the notes).
+  setMarks(marks) {
+    this._marks = marks;
+    for (const s of this.slots.values()) this._paintMarks(s);
+  }
+  _paintMarks(s) {
+    const L = s.line;
+    const top = L.top - L.pad, tagY = L.degY + (L.degStack ? L.degStack * 12 + 3 : 0), h = tagY - top;
+    s.marks.innerHTML = (this._marks || []).map(({ m, q, color, label }) => {
+      const x = this._edgeX(L, m, q);
+      return x == null ? '' : `<i class="score-mark" style="left:${x.toFixed(1)}px;top:${top.toFixed(1)}px;height:${h.toFixed(1)}px;--c:${color}"><b style="top:${h.toFixed(1)}px">${label}</b></i>`;
+    }).join('');
   }
 
-  setSelected(m) {
-    if (m === this._selM && (m == null || this.geo[m])) return;
-    this._selM = m;
-    if (m != null) this._ensure(m);
-    this._showSelected();
-    // bring the picked bar into view if it's off screen
-    const g = m == null ? null : this.geo[m];
-    if (g) {
-      const h = this.host, w = h.clientWidth;
-      if (g.x0 < h.scrollLeft || g.x1 > h.scrollLeft + w) { this._scrollX = null; this._scrollTo(g.x0 - w * SPOT); }
-    }
+  // Chord degrees: info(m, q, pc) → { text } or null (no chord there); null
+  // instead of a function hides them. (They're measured as the music is
+  // drawn, so the lines are drawn again.)
+  setDegrees(info) {
+    const had = !!this._degInfo;
+    this._degInfo = info;
+    if (this.osmd && (had || info)) this._relayout();
   }
-  _showSelected() {
-    const m = this._selM, g = m == null ? null : this.geo[m];
-    this.sel.classList.toggle('hidden', !g);
-    if (!g) return;
-    this.sel.style.left = `${g.x0}px`;
-    this.sel.style.width = `${g.x1 - g.x0}px`;
+  _paintDegs(s) {
+    const L = s.line;
+    s.degs.innerHTML = !L.degs ? '' : L.degs.map((d) =>
+      `<i class="score-deg" style="left:${d.x.toFixed(1)}px;top:${(L.degY + d.row * 12).toFixed(1)}px">${d.text}</i>`).join('');
   }
 
   // Small pins over the bars that have a sync point.
   setPins(ms) {
     this._pinMs = ms;
-    this.pins.innerHTML = [...new Set(ms)].map((m) => {
-      const g = this.geo[m];
-      return g ? `<i class="score-pin" style="left:${g.x0.toFixed(1)}px;top:${(this.top - 14).toFixed(1)}px"></i>` : '';
+    for (const s of this.slots.values()) this._paintPins(s);
+  }
+  _paintPins(s) {
+    const L = s.line;
+    s.pins.innerHTML = [...new Set(this._pinMs || [])].map((m) => {
+      const g = L.geo.get(m);
+      return g ? `<i class="score-pin" style="left:${g.x0.toFixed(1)}px;top:${(L.top - 14).toFixed(1)}px"></i>` : '';
     }).join('');
+  }
+
+  // Cursor at q quarter notes into written bar m (null hides it); the window
+  // scrolls with it.
+  setCursor(m, q) {
+    this._cur = m == null ? null : { m, q };
+    const L = m == null || !this.osmd ? null : this._lineOf(m);
+    if (L) {
+      const g = L.geo.get(m);
+      const f = L.lenQ ? (g.q0 + Math.min(Math.max(q, 0), g.lenQ)) / L.lenQ : 0;
+      const t = this._target(L, f);
+      this._scrollTo(t.anchor, t.u, false);
+    } else this._placeCursor();
+  }
+  _placeCursor() {
+    const s = this._cur && [...this.slots.values()].find((t) => t.line.geo.has(this._cur.m));
+    const x = s ? this._x(s.line, this._cur.m, this._cur.q) : null;
+    if (x == null) { this.cursor.classList.add('hidden'); return; }
+    const L = s.line;
+    if (this.cursor.parentNode !== s.overlay) s.overlay.append(this.cursor);
+    this.cursor.classList.remove('hidden');
+    this.cursor.style.top = `${L.top - L.pad}px`;
+    this.cursor.style.height = `${L.bottom - L.top + 2 * L.pad}px`;
+    this.cursor.style.transform = `translateX(${x.toFixed(1)}px)`;
+  }
+
+  // Back to the first bar.
+  showStart() {
+    if (!this.osmd) return;
+    const L = this._lineOf(0);
+    if (!L) return;
+    if (this._anchor?.key === L.key && this._u >= 1) return;
+    this._scrollTo(L, 1, true);
+  }
+
+  setSelected(m) {
+    if (m === this._selM) return;
+    this._selM = m;
+    // (bring its line into view if it isn't)
+    if (m != null && this.osmd && ![...this.slots.values()].some((s) => s.line.geo.has(m))) this._focus(m, true);
+    this._showSelected();
+  }
+  _showSelected() {
+    const m = this._selM, s = m == null ? null : [...this.slots.values()].find((t) => t.line.geo.has(m));
+    this.sel.classList.toggle('hidden', !s);
+    if (!s) return;
+    const L = s.line, g = L.geo.get(m);
+    if (this.sel.parentNode !== s.overlay) s.overlay.prepend(this.sel);
+    this.sel.style.left = `${g.x0}px`;
+    this.sel.style.width = `${g.x1 - g.x0}px`;
+    this.sel.style.top = `${L.top - L.pad}px`;
+    this.sel.style.height = `${L.bottom - L.top + 2 * L.pad}px`;
   }
 
   clear() {
     this._token = (this._token || 0) + 1; // (a load still running gives up)
+    clearTimeout(this._prefetch);
+    this._prefetch = 0;
     this.osmd?.clear?.();
     this.osmd = null;
-    this.sheet.innerHTML = '';
-    this.sheet.style.minHeight = '';
-    this.geo = [];
-    this._win = null;
-    this._maxH = 0;
+    this.work.innerHTML = '';
+    for (const s of this.slots.values()) s.el.remove();
+    this.slots.clear();
+    this.chunks.clear();
+    this._lineH = 0;
+    this._anchor = null;
+    this._u = 0;
     this._cur = null;
     this._selM = null;
-    this._scrollX = null;
     this._loopSpans = this._pinMs = this._marks = null;
-    this.markEls.innerHTML = '';
-    this._degInfo = null;
-    this.pins.innerHTML = '';
-    this.loopEls.innerHTML = '';
     this._loopKey = '';
-    this.degEls.innerHTML = '';
-    this.inner.style.paddingBottom = '';
+    this._degInfo = null;
+    this.view.style.height = '';
     this.cursor.classList.add('hidden');
     this.sel.classList.add('hidden');
   }
