@@ -126,9 +126,9 @@ export class ScoreView {
     // put back what's drawn on top
     this._loopKey = null;
     this.setLoop(this._loopSpans || []);
+    this.setDegrees(this._degInfo || null); // (before the markers: their tags go under the degrees)
     this.setMarks(this._marks || []);
     this.setPins(this._pinMs || []);
-    this.setDegrees(this._degInfo || null);
     this._showSelected(false);
     if (this._cur) this._placeCursor(false);
   }
@@ -240,14 +240,26 @@ export class ScoreView {
     }).join('');
   }
 
-  // Markers: [{ m, q, color, label }] as coloured lines with their number.
+  // Markers: [{ m, q, color, label }] as coloured lines with their number in
+  // a row of its own under the degrees (clear of the notes).
   setMarks(marks) {
     this._marks = marks;
-    const top = this.top - this._pad, h = this.bottom - this.top + 2 * this._pad;
+    if (!this.osmd) { this.markEls.innerHTML = ''; return; }
+    const top = this.top - this._pad, tagY = this._tagRowY(), h = tagY - top;
     this.markEls.innerHTML = marks.map(({ m, q, color, label }) => {
       const x = this._edgeX(m, q);
-      return x == null ? '' : `<i class="score-mark" style="left:${x.toFixed(1)}px;top:${top.toFixed(1)}px;height:${h.toFixed(1)}px;--c:${color}"><b>${label}</b></i>`;
+      return x == null ? '' : `<i class="score-mark" style="left:${x.toFixed(1)}px;top:${top.toFixed(1)}px;height:${h.toFixed(1)}px;--c:${color}"><b style="top:${h.toFixed(1)}px">${label}</b></i>`;
     }).join('');
+  }
+  // Below the music, under the degree row when there is one.
+  _tagRowY() {
+    const base = this._svgBottom - 10 * this.osmd.zoom * 0.6;
+    return this.degEls.childElementCount ? base + (this._degStack || 1) * 12 + 3 : base + 3;
+  }
+  // Room under the music for the degree row and the marker tags.
+  _fitBottom() {
+    const deg = this.degEls.childElementCount ? 8 + (this._degStack || 1) * 12 : 0;
+    this.inner.style.paddingBottom = `${deg + 20}px`;
   }
 
   // Chord degrees: a label under each note, in a row below the music.
@@ -256,8 +268,8 @@ export class ScoreView {
   setDegrees(info) {
     this._degInfo = info;
     this.degEls.innerHTML = '';
-    this.inner.style.paddingBottom = '';
-    if (!info || !this.osmd?.GraphicSheet) return;
+    this._degStack = 1;
+    if (!info || !this.osmd?.GraphicSheet) { if (this.osmd) { this._fitBottom(); this.setMarks(this._marks || []); } return; }
     const unit = 10 * this.osmd.zoom, y = this._svgBottom - unit * 0.6;
     const tieText = new Map();
     const html = [];
@@ -291,7 +303,9 @@ export class ScoreView {
       }
     });
     this.degEls.innerHTML = html.join('');
-    this.inner.style.paddingBottom = `${8 + stack * 12}px`;
+    this._degStack = stack;
+    this._fitBottom();
+    this.setMarks(this._marks || []); // (their tags sit under this row)
   }
 
   get ready() {

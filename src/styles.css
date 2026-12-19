@@ -363,5 +363,5 @@ kbd { background: var(--panel-2); border: 1px solid var(--line); border-bottom-w
 .scorebarno { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* markers in the music: a line in the marker's colour with its number at the top */
 .score-mark { position: absolute; width: 2px; margin-left: -1px; background: var(--c); opacity: 0.9; }
-.score-mark b { position: absolute; top: 0; right: 3px; min-width: 14px; padding: 2px 3px; border-radius: 4px;
+.score-mark b { position: absolute; left: 50%; transform: translateX(-50%); min-width: 14px; padding: 2px 3px; border-radius: 4px;
   background: var(--c); color: #10131a; font: 800 10px/1 system-ui, -apple-system, "Segoe UI", sans-serif; text-align: center; }
