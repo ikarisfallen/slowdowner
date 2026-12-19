@@ -24,7 +24,8 @@ export class ScoreView {
     this.sel = document.createElement('div');
     this.sel.className = 'score-sel hidden';
     this.pins = document.createElement('div');
-    this.overlay.append(this.sel, this.pins, this.cursor);
+    this.loopEls = document.createElement('div');
+    this.overlay.append(this.loopEls, this.sel, this.pins, this.cursor);
     this.inner.append(this.sheet, this.overlay);
     host.append(this.inner);
     this.osmd = null;
@@ -127,6 +128,22 @@ export class ScoreView {
       el.style.top = `${this.top - pad}px`;
       el.style.height = `${this.bottom - this.top + 2 * pad}px`;
     }
+    this._pad = pad;
+  }
+
+  // Shade the written bars being looped (a loop across a repeat can cover
+  // bars that aren't side by side). reveal: scroll the first one into view.
+  setLoop(ms, reveal = false) {
+    const key = ms.join(',');
+    if (key === this._loopKey) return;
+    this._loopKey = key;
+    const top = this.top - this._pad, h = this.bottom - this.top + 2 * this._pad;
+    this.loopEls.innerHTML = [...new Set(ms)].map((m) => {
+      const g = this.geo[m];
+      return g ? `<i class="score-loop" style="left:${g.x0.toFixed(1)}px;width:${(g.x1 - g.x0).toFixed(1)}px;top:${top.toFixed(1)}px;height:${h.toFixed(1)}px"></i>` : '';
+    }).join('');
+    const g = this.geo[ms[0]];
+    if (reveal && g) this.reveal(g.x0 + 1, true);
   }
 
   get ready() {
@@ -210,6 +227,8 @@ export class ScoreView {
     this.sheet.innerHTML = '';
     this.geo = [];
     this.pins.innerHTML = '';
+    this.loopEls.innerHTML = '';
+    this._loopKey = '';
     this.cursor.classList.add('hidden');
     this.sel.classList.add('hidden');
   }

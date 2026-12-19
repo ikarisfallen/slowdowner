@@ -351,3 +351,4 @@ kbd { background: var(--panel-2); border: 1px solid var(--line); border-bottom-w
 .scorectl-label { font-size: 13px; white-space: nowrap; }
 .scorename { font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .scoreadd { cursor: pointer; }
+.score-loop { position: absolute; background: var(--loop); border-bottom: 3px solid var(--loop-line); border-radius: 4px; }

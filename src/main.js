@@ -150,6 +150,11 @@ const state = {
   score: null,
   scoreSync: false,
   scoreSel: null,
+  // Loop bars of the sheet music: on = the loop size counts bars, tapping a
+  // bar loops from it, ◀/▶ move the loop; barLoopFrom = first bar (playing order)
+  barLoopOn: false,
+  barSpan: 4,
+  barLoopFrom: 0,
 };
 
 let wave;
@@ -263,6 +268,7 @@ function render() {
         <span class="mono scorebarno" id="scoreBarNo"></span>
         <span class="muted scorestatus" id="scoreStatus"></span>
         <span style="flex:1"></span>
+        <button class="chip" id="scoreLoopBtn" title="Loop bars: the loop size counts bars, tap a bar to loop from it, ◀ / ▶ move the loop">Loop bars</button>
         <button class="chip" id="scoreSyncBtn" title="Line the sheet music up with the recording">Sync</button>
       </div>
       <div class="scoresync hidden" id="scoreSyncTools">
@@ -749,6 +755,8 @@ async function loadSong(song, { autoplay = false } = {}) {
   // loops
   state.draftLoop = null;
   state.loopOn = false;
+  state.barLoopOn = false; // (bar loops belong to the previous song's sheet music)
+  state.score = null;
 
   // markers
   state.markers = (song.markers || []).slice().sort((a, b) => a - b);
@@ -1316,6 +1324,10 @@ function updateLoopReadout() {
   const t = $('#loopToggle');
   if (!state.loopOn) {
     r.textContent = 'Loop off';
+  } else if (barLoopMode() && state.draftLoop) {
+    const B = state.score.parsed.bars, a = B[state.barLoopFrom], b = B[Math.min(B.length - 1, state.barLoopFrom + state.barSpan - 1)];
+    const nm = (x) => `${x.label}${x.pass > 1 ? '′' : ''}`;
+    r.textContent = `${a === b ? `Loop bar ${nm(a)}` : `Loop bars ${nm(a)}–${nm(b)}`}  (${fmtMs(state.draftLoop.end - state.draftLoop.start)})`;
   } else if (state.markerLoopActive && state.draftLoop && state.markers.length >= state.span + 1) {
     const i = state.markerWinIdx, sp = state.span;
     r.textContent = `Loop M${i + 1} → M${i + sp + 1}  (${fmtMs(state.draftLoop.end - state.draftLoop.start)})`;
@@ -1324,12 +1336,14 @@ function updateLoopReadout() {
   }
   t.classList.toggle('on', state.loopOn); // icon-only; the highlight shows on/off
   wave.setState({ loop: state.draftLoop });
+  showBarLoop();
 }
 // Loop on: with enough markers, loop the marker span at the playhead
 // (re-anchored each time, so it follows the playhead); otherwise the whole song.
 function toggleLoop(force) {
   state.loopOn = force != null ? force : !state.loopOn;
   if (state.loopOn) {
+    if (barLoopMode()) return barLoopStart();
     if (state.markers.length >= state.span + 1) return markerLoopStart();
     state.markerLoopActive = false;
     if (state.buffer) state.draftLoop = { start: 0, end: state.buffer.duration };
@@ -1459,7 +1473,16 @@ function renderMarkers() {
 }
 
 // ---------- loop between markers ----------
+function spanMax() {
+  return barLoopMode() ? state.score.parsed.bars.length : Math.max(1, state.markers.length - 1);
+}
 function setSpan(n) {
+  if (barLoopMode()) {
+    state.barSpan = Math.max(1, Math.min(spanMax(), Math.round(n)));
+    updateSpanSelect();
+    if (state.loopOn) applyBarLoop({ seekToStart: false });
+    return;
+  }
   const maxSpan = Math.max(1, state.markers.length - 1);
   state.span = Math.max(1, Math.min(maxSpan, Math.round(n)));
   updateSpanSelect();
@@ -1469,20 +1492,24 @@ function setSpan(n) {
   else updateMarkerLoopReadout();
 }
 function updateSpanSelect() {
-  const maxSpan = Math.max(1, state.markers.length - 1);
-  const custom = state.spanCustomOpen || state.span > 6; // the number box is "selected"
+  const bars = barLoopMode();
+  const maxSpan = spanMax(), span = bars ? state.barSpan : state.span;
+  const custom = state.spanCustomOpen || span > 6; // the number box is "selected"
   document.querySelectorAll('#spanSeg [data-span]').forEach((b) => {
     const n = Number(b.dataset.span);
     b.disabled = n > maxSpan;
-    b.classList.toggle('on', !custom && n === state.span);
+    b.classList.toggle('on', !custom && n === span);
   });
   const inp = $('#spanCustom');
   if (!inp) return;
+  const what = `Loop size (in ${bars ? 'bars' : 'markers'})`;
+  inp.closest('.ctlrow').title = what;
+  inp.setAttribute('aria-label', what);
   $('#spanField').classList.toggle('on', custom);
-  $('#spanUp').disabled = state.span >= maxSpan;
-  $('#spanDown').disabled = state.span <= 1;
+  $('#spanUp').disabled = span >= maxSpan;
+  $('#spanDown').disabled = span <= 1;
   inp.max = String(maxSpan);
-  if (document.activeElement !== inp) inp.value = String(state.span);
+  if (document.activeElement !== inp) inp.value = String(span);
 }
 // Loop the marker span that starts at (or before) the playhead.
 function markerLoopStart() {
@@ -1503,7 +1530,8 @@ function markerLoopStep(dir) {
 // ◀ / ▶: with a marker loop on, slide the loop one marker; otherwise jump the
 // playhead to the previous / next marker.
 function markerNav(dir) {
-  if (state.loopOn && state.markerLoopActive) markerLoopStep(dir);
+  if (state.loopOn && barLoopMode()) barLoopStep(dir);
+  else if (state.loopOn && state.markerLoopActive) markerLoopStep(dir);
   else jumpMarker(dir);
 }
 function applyMarkerLoop({ play = false, seekToStart = true } = {}) {
@@ -1541,6 +1569,70 @@ function clampMarkerLoop() {
   updateMarkerLoopReadout();
 }
 
+// ---------- loop bars of the sheet music ----------
+function barLoopMode() {
+  return !!(state.barLoopOn && state.score?.map);
+}
+// The loop's bars (playing order) and times, from a first bar.
+function barLoopRange(from) {
+  const sc = state.score, B = sc.parsed.bars, n = B.length;
+  from = Math.max(0, Math.min(n - 1, from));
+  const to = Math.min(n - 1, from + state.barSpan - 1);
+  const dur = state.buffer?.duration || 0;
+  const clampT = (t) => Math.max(0, Math.min(dur, t));
+  return { from, to, start: clampT(sc.map.qToTime(B[from].startQ)), end: clampT(sc.map.qToTime(B[to].startQ + B[to].lenQ)) };
+}
+function applyBarLoop({ from, seekToStart = true } = {}) {
+  if (!barLoopMode()) return;
+  const r = barLoopRange(from ?? state.barLoopFrom);
+  if (r.end - r.start < 0.05) { toast('Those bars are outside the recording'); return; }
+  state.barLoopFrom = r.from;
+  state.markerLoopActive = false;
+  state.draftLoop = { start: r.start, end: r.end };
+  state.loopOn = true;
+  applyEngineParams();
+  const pos = state.engine ? state.engine.getPosition() : r.start;
+  if (seekToStart || pos < r.start || pos >= r.end) {
+    state.engine?.seek(r.start);
+    updatePlayhead(r.start);
+  }
+  updateLoopReadout();
+}
+// Loop from the bar at the playhead (moved back if the loop would run off the end).
+function barLoopStart() {
+  const sc = state.score, n = sc.parsed.bars.length;
+  const q = sc.map.timeToQ(state.engine ? state.engine.getPosition() : 0);
+  const i = q <= 0 ? 0 : q >= sc.parsed.totalQ ? n - 1 : barAtQ(sc.parsed, q);
+  applyBarLoop({ from: Math.max(0, Math.min(i, n - state.barSpan)), seekToStart: false });
+}
+// ◀ / ▶: on to the next (previous) group of bars.
+function barLoopStep(dir) {
+  const n = state.score.parsed.bars.length;
+  const from = Math.max(0, Math.min(n - state.barSpan, state.barLoopFrom + dir * state.barSpan));
+  applyBarLoop({ from: Math.max(0, from) });
+}
+function toggleBarLoop(force) {
+  const on = force ?? !state.barLoopOn;
+  if (on && !state.score?.map) { toast('Line the music up with the recording first: tap Sync'); return; }
+  state.barLoopOn = on;
+  if (on) {
+    state.spanCustomOpen = false;
+    barLoopStart();
+  } else if (state.loopOn) {
+    toggleLoop(true); // back to the marker / whole-song loop
+  }
+  updateSpanSelect();
+  syncScoreUI();
+}
+// Shade the looped bars in the music.
+function showBarLoop(reveal = false) {
+  if (!scoreView?.ready) return;
+  const on = barLoopMode() && state.loopOn;
+  const B = state.score?.parsed.bars || [];
+  const ms = on ? B.slice(state.barLoopFrom, state.barLoopFrom + state.barSpan).map((b) => b.m) : [];
+  scoreView.setLoop(ms, reveal);
+}
+
 // ---------- sheet music ----------
 // A MusicXML score per song (settings.score = { name, ext, driveFileId, sync }),
 // lined up with the recording by sync points [{ q, t }]: q = quarter notes
@@ -1576,6 +1668,7 @@ function showScoreMsg(text) {
 
 async function loadScore(song) {
   const gen = ++scoreGen;
+  exitBarLoop();
   state.score = null;
   state.scoreSync = false;
   state.scoreSel = null;
@@ -1619,6 +1712,14 @@ function rebuildScoreMap() {
   const P = scoreCfg()?.sync || [];
   scoreView?.setPins(state.score.parsed.bars.filter((b) => P.some((p) => Math.abs(p.q - b.startQ) < 1e-6)).map((b) => b.m));
   updateWaveBars();
+  if (state.barLoopOn && !state.score.map) exitBarLoop();
+  else if (barLoopMode() && state.loopOn) applyBarLoop({ seekToStart: false });
+}
+function exitBarLoop() {
+  if (!state.barLoopOn) return;
+  state.barLoopOn = false;
+  if (state.loopOn) toggleLoop(true);
+  updateSpanSelect();
 }
 
 const ordinal = (n) => `${n}${n === 2 ? 'nd' : n === 3 ? 'rd' : 'th'}`;
@@ -1676,6 +1777,7 @@ function onScoreTap({ m }) {
   if (i == null) return;
   if (state.scoreSync) { state.scoreSel = i; syncScoreUI(); return; }
   if (!sc.map) { toast('Line the music up with the recording first: tap Sync'); return; }
+  if (barLoopMode()) { applyBarLoop({ from: i }); return; }
   const dur = state.buffer?.duration || 0;
   const t = Math.max(0, Math.min(dur, sc.map.qToTime(sc.parsed.bars[i].startQ)));
   state.engine?.seek(t);
@@ -1748,6 +1850,9 @@ function syncScoreUI() {
   $('#scoreAddLabel').textContent = cfg ? 'Replace…' : 'Add…';
   $('#scoreRemove').classList.toggle('hidden', !cfg);
   const syncing = !!(sc && state.scoreSync);
+  const lb = $('#scoreLoopBtn');
+  lb.classList.toggle('on', barLoopMode());
+  lb.disabled = !sc;
   const btn = $('#scoreSyncBtn');
   btn.textContent = syncing ? 'Done' : 'Sync';
   btn.classList.toggle('on', syncing);
@@ -2437,6 +2542,7 @@ function wireShell() {
   scoreFile.addEventListener('change', () => { if (scoreFile.files[0]) attachScore(scoreFile.files[0]); scoreFile.value = ''; });
   $('#scoreRemove').onclick = () => removeScore();
   $('#scoreSyncBtn').onclick = () => toggleScoreSync();
+  $('#scoreLoopBtn').onclick = () => toggleBarLoop();
   $('#scoreSet').onclick = () => scoreSetBar();
   $('#scoreUnpin').onclick = () => scoreUnpin();
   $('#scoreClear').onclick = () => scoreClear();
@@ -2454,14 +2560,15 @@ function wireShell() {
     state.spanCustomOpen = false;
     setSpan(Number(b.dataset.span));
   }));
-  $('#spanUp').onclick = () => setSpan(state.span + 1);
-  $('#spanDown').onclick = () => setSpan(state.span - 1);
+  const curSpan = () => (barLoopMode() ? state.barSpan : state.span);
+  $('#spanUp').onclick = () => setSpan(curSpan() + 1);
+  $('#spanDown').onclick = () => setSpan(curSpan() - 1);
   $('#spanCustom').addEventListener('focus', (e) => { state.spanCustomOpen = true; updateSpanSelect(); e.target.select(); });
   $('#spanCustom').addEventListener('input', (e) => {
     const v = parseInt(e.target.value, 10);
     if (v >= 1) setSpan(v);
   });
-  $('#spanCustom').addEventListener('change', (e) => { e.target.value = String(state.span); }); // show the clamped value
+  $('#spanCustom').addEventListener('change', (e) => { e.target.value = String(curSpan()); }); // show the clamped value
   $('#spanCustom').addEventListener('blur', () => { state.spanCustomOpen = false; updateSpanSelect(); }); // 1-6 get their button back
 
   wireSegLine('speed', () => Math.round(state.speed * 100), setSpeed);
