@@ -3,7 +3,7 @@ import { createMultiEngine } from './engines/multi.js';
 import { initDiag, diagEngineConfig, diagLatency, diagSingleStem, diagWatchContext, diagBackgroundLight, diagBackgroundConfig, diagBlendWhileLocked, diagBlendMode, diagNote } from './diag.js';
 import { DEFAULT_CONFIG, BACKGROUND_CONFIG, BLEND_CONFIG, BLEND_SLOW_BELOW } from './engines/signalsmith.js';
 import { Waveform, computePeaks, markerColor } from './waveform.js';
-import { scoreText, parseScore, barAtQ, makeSyncMap, withSyncPoint } from './score.js';
+import { scoreText, parseScore, barAtQ, makeSyncMap, withSyncPoint, chordAt, degreeLabel } from './score.js';
 import { ScoreView } from './scoreview.js';
 import { createEqChain, EqGraph, normalizeEq, BUILTIN_PRESETS, EQ_TYPES, BAND_COLORS, hasGain, hasQ, cloneBands, defaultBands, F_MIN, F_MAX, Q_MIN, Q_MAX } from './eq.js';
 import * as db from './db.js';
@@ -313,6 +313,7 @@ function render() {
       <label class="btn scoreadd" id="scoreAddBtn" title="Add a MusicXML file (.mxl or .musicxml, e.g. exported from MuseScore)"><span id="scoreAddLabel">Add…</span><input type="file" id="scoreFile" hidden /></label>
       <button class="btn ghost hidden" id="scoreRemove">Remove</button>
     </div>
+    <label class="scoreopt hidden" id="scoreDegOpt"><input type="checkbox" id="scoreDeg" /> Chord degrees under the notes (notes outside the chord greyed)</label>
 
     <div class="control" style="margin-top:2px">
       <button class="disclosure" id="markersToggle"><span id="markersChev">▸</span> <span id="markersToggleLabel">Show markers (0)</span></button>
@@ -1690,6 +1691,7 @@ async function loadScore(song) {
     state.score = { parsed, map: null };
     showScoreMsg('');
     rebuildScoreMap();
+    applyDegrees();
   } catch (e) {
     console.error('Sheet music failed:', e);
     if (gen === scoreGen) showScoreMsg(`Couldn’t show the sheet music: ${e.message}`);
@@ -1722,6 +1724,18 @@ function exitBarLoop() {
   updateSpanSelect();
 }
 
+// Chord degrees under the notes (a device-wide preference, on by default).
+let showDegrees = localStorage.getItem('scoreDegrees') !== '0';
+function applyDegrees() {
+  const P = state.score?.parsed;
+  if (!P || !scoreView?.ready) return;
+  if (!showDegrees || !P.chords.length) { scoreView.setDegrees(null); return; }
+  scoreView.setDegrees((m, q, pc) => {
+    const c = chordAt(P, m, q);
+    return c && !c.noChord ? { text: degreeLabel(pc, c), inChord: c.tones.has(pc) } : null;
+  });
+}
+
 const ordinal = (n) => `${n}${n === 2 ? 'nd' : n === 3 ? 'rd' : 'th'}`;
 const barName = (b) => `Bar ${b.label}${b.pass > 1 ? ` (${ordinal(b.pass)} time)` : ''}`;
 
@@ -1734,7 +1748,8 @@ function updateScoreCursor(pos) {
     if (q >= -1e-6 && q < sc.parsed.totalQ) {
       const b = sc.parsed.bars[barAtQ(sc.parsed, q)];
       scoreView.setCursor(b.m, q - b.startQ, true);
-      label = barName(b);
+      const c = chordAt(sc.parsed, b.m, q - b.startQ);
+      label = barName(b) + (c ? ` · ${c.name}` : '');
     } else {
       scoreView.setCursor(null);
     }
@@ -1849,6 +1864,8 @@ function syncScoreUI() {
   $('#scoreName').textContent = cfg ? cfg.name : '';
   $('#scoreAddLabel').textContent = cfg ? 'Replace…' : 'Add…';
   $('#scoreRemove').classList.toggle('hidden', !cfg);
+  $('#scoreDegOpt').classList.toggle('hidden', !sc?.parsed.chords.length);
+  $('#scoreDeg').checked = showDegrees;
   const syncing = !!(sc && state.scoreSync);
   const lb = $('#scoreLoopBtn');
   lb.classList.toggle('on', barLoopMode());
@@ -2543,6 +2560,11 @@ function wireShell() {
   $('#scoreRemove').onclick = () => removeScore();
   $('#scoreSyncBtn').onclick = () => toggleScoreSync();
   $('#scoreLoopBtn').onclick = () => toggleBarLoop();
+  $('#scoreDeg').onchange = (e) => {
+    showDegrees = e.target.checked;
+    localStorage.setItem('scoreDegrees', showDegrees ? '1' : '0');
+    applyDegrees();
+  };
   $('#scoreSet').onclick = () => scoreSetBar();
   $('#scoreUnpin').onclick = () => scoreUnpin();
   $('#scoreClear').onclick = () => scoreClear();

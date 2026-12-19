@@ -52,10 +52,139 @@ async function unzipMusicXML(bytes) {
   return read(root);
 }
 
+// ---- chord symbols -------------------------------------------------------------
+// (tables, the <harmony> reader and the degree names follow the Bassline
+// Transcriber's chords.js)
+const STEP_PC = { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 };
+const mod = (a, n) => ((a % n) + n) % n;
+// core chord tones (root, 3rd, 5th, 7th/6th) as semitones above the root
+const KIND_TONES = {
+  'major': [0, 4, 7], 'minor': [0, 3, 7], 'augmented': [0, 4, 8], 'diminished': [0, 3, 6],
+  'dominant': [0, 4, 7, 10], 'major-seventh': [0, 4, 7, 11], 'minor-seventh': [0, 3, 7, 10],
+  'diminished-seventh': [0, 3, 6, 9], 'augmented-seventh': [0, 4, 8, 10], 'half-diminished': [0, 3, 6, 10],
+  'major-minor': [0, 3, 7, 11], 'major-sixth': [0, 4, 7, 9], 'minor-sixth': [0, 3, 7, 9],
+  'dominant-ninth': [0, 4, 7, 10], 'major-ninth': [0, 4, 7, 11], 'minor-ninth': [0, 3, 7, 10],
+  'dominant-11th': [0, 4, 7, 10], 'major-11th': [0, 4, 7, 11], 'minor-11th': [0, 3, 7, 10],
+  'dominant-13th': [0, 4, 7, 10], 'major-13th': [0, 4, 7, 11], 'minor-13th': [0, 3, 7, 10],
+  'suspended-second': [0, 2, 7], 'suspended-fourth': [0, 5, 7], 'power': [0, 7],
+  'augmented-ninth': [0, 4, 8, 10], 'French': [0, 4, 6, 10], 'German': [0, 4, 7, 10], 'Italian': [0, 4, 10],
+  'Neapolitan': [0, 4, 7], 'Tristan': [0, 3, 6, 10], 'pedal': [0], 'other': [0],
+};
+const KIND_SUFFIX = {
+  'major': '', 'minor': 'm', 'augmented': '+', 'diminished': 'dim', 'dominant': '7', 'major-seventh': 'maj7',
+  'minor-seventh': 'm7', 'diminished-seventh': 'dim7', 'augmented-seventh': '+7', 'half-diminished': 'm7♭5',
+  'major-minor': 'm(maj7)', 'major-sixth': '6', 'minor-sixth': 'm6', 'dominant-ninth': '9', 'major-ninth': 'maj9',
+  'minor-ninth': 'm9', 'dominant-11th': '11', 'major-11th': 'maj11', 'minor-11th': 'm11', 'dominant-13th': '13',
+  'major-13th': 'maj13', 'minor-13th': 'm13', 'suspended-second': 'sus2', 'suspended-fourth': 'sus4', 'power': '5',
+  'augmented-ninth': '+9', 'pedal': 'ped',
+};
+const acc = (a) => (a > 0 ? '♯'.repeat(a) : a < 0 ? '♭'.repeat(-a) : '');
+
+// A <harmony> element → { rootPc, kind, tones (pitch classes), name } (or N.C.).
+function parseHarmony(h) {
+  const kindEl = h.querySelector('kind');
+  const kind = kindEl ? kindEl.textContent.trim() : 'major';
+  if (kind === 'none') return { noChord: true, name: 'N.C.' };
+  const rs = h.querySelector('root > root-step');
+  if (!rs) return null;
+  const rootStep = rs.textContent.trim();
+  const rootAlter = Math.round(+(h.querySelector('root > root-alter')?.textContent || 0));
+  const rootPc = mod(STEP_PC[rootStep] + rootAlter, 12);
+  const tones = new Set((KIND_TONES[kind] || [0, 4, 7]).map((i) => mod(rootPc + i, 12)));
+  const kindText = kindEl && kindEl.hasAttribute('text') ? kindEl.getAttribute('text') : null;
+  let suffix = kindText !== null ? kindText : (KIND_SUFFIX[kind] ?? '');
+  const degreeText = [];
+  h.querySelectorAll('degree').forEach((d) => {
+    const val = +(d.querySelector('degree-value')?.textContent || 0);
+    const alt = Math.round(+(d.querySelector('degree-alter')?.textContent || 0));
+    const type = d.querySelector('degree-type')?.textContent.trim();
+    if (val === 5 && type === 'alter') {
+      tones.delete(mod(rootPc + 7, 12));
+      tones.add(mod(rootPc + 7 + alt, 12));
+    }
+    // MuseScore writes e.g. kind text="7" plus a ♯5 degree; skip only if the text already shows it
+    if (kindText === null || !kindText.includes(String(val))) {
+      if (type === 'alter') suffix += acc(alt) + val;
+      else if (type === 'subtract') degreeText.push('no' + val);
+      else degreeText.push((val < 9 && !alt ? 'add' : '') + acc(alt) + val);
+    }
+  });
+  let bass = '';
+  const bs = h.querySelector('bass > bass-step');
+  if (bs) {
+    const ba = Math.round(+(h.querySelector('bass > bass-alter')?.textContent || 0));
+    tones.add(mod(STEP_PC[bs.textContent.trim()] + ba, 12));
+    bass = '/' + bs.textContent.trim() + acc(ba);
+  }
+  const name = rootStep + acc(rootAlter) + suffix + (degreeText.length ? '(' + degreeText.join(',') + ')' : '') + bass;
+  return { rootPc, kind, tones, name };
+}
+
+// The chord symbols of a part, in written order: [{ m, q, chord }] (q =
+// quarter notes into written bar m).
+function readChords(part) {
+  let divisions = 1;
+  const out = [];
+  part.querySelectorAll(':scope > measure').forEach((meas, m) => {
+    let pos = 0;
+    for (const el of meas.children) {
+      const dur = () => +(el.querySelector('duration')?.textContent || 0);
+      switch (el.nodeName) {
+        case 'attributes': { const d = el.querySelector('divisions'); if (d) divisions = +d.textContent || 1; break; }
+        case 'harmony': {
+          const chord = parseHarmony(el);
+          if (chord) out.push({ m, q: Math.max(0, (pos + +(el.querySelector('offset')?.textContent || 0)) / divisions), chord });
+          break;
+        }
+        case 'note': if (!el.querySelector('chord') && !el.querySelector('grace')) pos += dur(); break;
+        case 'backup': pos -= dur(); break;
+        case 'forward': pos += dur(); break;
+      }
+    }
+  });
+  return out.sort((a, b) => a.m - b.m || a.q - b.q);
+}
+
+// The chord in effect at q quarter notes into written bar m (null if none yet).
+export function chordAt(score, m, q) {
+  const C = score.chords;
+  let lo = 0, hi = C.length - 1, found = -1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1, c = C[mid];
+    if (c.m < m || (c.m === m && c.q <= q + 1e-6)) { found = mid; lo = mid + 1; } else hi = mid - 1;
+  }
+  return found < 0 ? null : C[found].chord;
+}
+
+// A pitch class's degree in a chord, in jazz-chart terms: chord tones as
+// 1 3 5 7 (with the chord's own alterations), other notes as tensions.
+export function degreeLabel(pc, chord) {
+  if (!chord || chord.noChord) return '';
+  const iv = mod(pc - chord.rootPc, 12);
+  const has = (i) => chord.tones.has(mod(chord.rootPc + i, 12));
+  const sus4 = chord.kind === 'suspended-fourth', sixth = /sixth/.test(chord.kind || '');
+  switch (iv) {
+    case 0: return '1';
+    case 1: return '♭9';
+    case 2: return chord.kind === 'suspended-second' ? '2' : '9';
+    case 3: return has(4) ? '♯9' : '♭3';
+    case 4: return '3';
+    case 5: return sus4 ? '4' : '11';
+    case 6: return has(6) && !has(7) ? '♭5' : '♯11';
+    case 7: return '5';
+    case 8: return has(8) && !has(7) ? '♯5' : '♭13';
+    case 9: return chord.kind === 'diminished-seventh' ? '♭♭7' : sixth ? '6' : '13';
+    case 10: return '♭7';
+    case 11: return '7';
+  }
+  return '';
+}
+
 // ---- parsing -----------------------------------------------------------------
 // { title, bars: [{ m, label, startQ, lenQ, beats, beatType, pass }], totalQ,
 //   tempo (quarter notes per minute, or null), measures (written bar count),
-//   lens (each written bar's length in quarter notes) }
+//   lens (each written bar's length in quarter notes),
+//   chords (the chord symbols in written order: [{ m, q, chord }]) }
 // bars are in playing order; m is the written bar's index (0-based).
 export function parseScore(text) {
   const doc = new DOMParser().parseFromString(text, 'application/xml');
@@ -149,7 +278,11 @@ export function parseScore(text) {
     bars.push({ m: idx, label: m.label, startQ: q, lenQ: m.lenQ, beats: m.beats, beatType: m.beatType, pass: n });
     q += m.lenQ;
   }
-  return { title, bars, totalQ: q, tempo, measures: measures.length, lens: measures.map((m) => m.lenQ) };
+  // chord symbols: from the first part that has any (a lead sheet's chords may
+  // sit on another staff than the notes)
+  const chordPart = [...doc.querySelectorAll('part')].find((p) => p.querySelector('harmony')) || part;
+  const chords = readChords(chordPart);
+  return { title, bars, totalQ: q, tempo, measures: measures.length, lens: measures.map((m) => m.lenQ), chords };
 }
 
 // Index of the bar (in playing order) that contains score position q.
