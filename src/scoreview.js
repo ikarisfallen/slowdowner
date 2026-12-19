@@ -45,9 +45,9 @@ export class ScoreView {
     this.chunks = new Map();
     this.slots = new Map(); // line key → { el, clip, overlay, loop, marks, pins, degs, line }
     this._token = 0;
-    this._lineH = 0;
+    this._viewH = 0; // the window's height
     this._anchor = null; // the line the scroll position is measured from
-    this._u = 0; // scroll position, in lines, relative to the anchor
+    this._y = 0; // scroll position: how far below the window's top the anchor's top is (px)
     this._lastFollow = 0;
     this.layout = { barsPerLine: 4, zoom: 0.9 };
 
@@ -208,7 +208,12 @@ export class ScoreView {
       return line;
     }).filter((l) => l.geo.size);
     if (this._degInfo) this._degrees(lines, systems, index, ox, unit);
-    for (const l of lines) this._lineH = Math.max(this._lineH, l.h + this._below(l));
+    for (const l of lines) l.H = Math.ceil(l.h + this._below(l) + 4); // (its own height, with what's under it)
+    // the window: two and a half typical lines (set once per layout, from the first lines drawn)
+    if (!this._viewH && lines.length) {
+      const hs = lines.map((l) => l.H).sort((x, y) => x - y);
+      this._viewH = Math.round(SHOWN_LINES * hs[Math.floor(hs.length / 2)]);
+    }
     return { c, svg: svg.cloneNode(true), lines };
   }
 
@@ -303,6 +308,18 @@ export class ScoreView {
     for (let i = 0; l && i < Math.abs(j); i++) l = j > 0 ? this._next(l) : this._prev(l);
     return l;
   }
+  // How far (px) line b's top is below line a's top (searching a few lines
+  // each way), or null.
+  _gap(a, b, max = 8) {
+    if (!a || !b) return null;
+    if (a.key === b.key) return 0;
+    let f = a, r = a, df = 0, dr = 0;
+    for (let i = 1; i <= max; i++) {
+      if (f) { df += f.H; f = this._next(f); if (f?.key === b.key) return df; }
+      if (r) { r = this._prev(r); if (r) { dr -= r.H; if (r.key === b.key) return dr; } }
+    }
+    return null;
+  }
   // How many lines on from a to b (searching a few each way), or null.
   _dist(a, b, max = 8) {
     if (!a || !b) return null;
@@ -325,7 +342,7 @@ export class ScoreView {
     for (const s of this.slots.values()) s.el.remove();
     this.slots.clear();
     this.chunks.clear();
-    this._lineH = 0;
+    this._viewH = 0;
     this._anchor = null;
     this._focus(at, true);
   }
@@ -337,49 +354,57 @@ export class ScoreView {
     const L = this._lineOf(m);
     if (!L) return;
     const target = this._target(L, 0);
-    this._scrollTo(target.anchor, target.u, snap);
+    this._scrollTo(target.anchor, target.y, snap);
   }
 
   // Where the window should be for reading line L at fraction f of it:
-  // { anchor, u }. The line's top sits at (1 − u) line heights from the top
-  // of the window, so it rises from one line down to the top as it plays.
+  // { anchor, y } — y is how far below the window's top the anchor line's
+  // top sits. While a line plays it rises from just under the line before it
+  // to the top, so the next line comes fully into view before it's needed.
   _target(L, f) {
     const loop = this._loopLines();
-    if (loop && loop.some((l) => l.key === L.key)) return { anchor: loop[0], u: 0.75 }; // (the loop's lines, held still)
-    let u = f;
-    if (!this._prev(L)) u = Math.max(u, 1); // (the first line starts at the top)
-    return { anchor: L, u };
+    if (loop && loop.some((l) => l.key === L.key)) {
+      // the loop's lines, held still (a little room above them if it fits)
+      const room = this._viewH - loop.reduce((n, l) => n + l.H, 0);
+      return { anchor: loop[0], y: Math.max(0, Math.min(0.1 * this._viewH, room)) };
+    }
+    const hp = this._prev(L)?.H ?? 0; // (the first line starts at the top)
+    return { anchor: L, y: (1 - Math.min(Math.max(f, 0), 1)) * hp };
   }
 
-  _scrollTo(anchor, u, snap) {
+  _scrollTo(anchor, y, snap) {
     if (!snap && this._anchor && anchor.key !== this._anchor.key) {
-      const d = this._dist(this._anchor, anchor);
+      const d = this._gap(this._anchor, anchor);
       if (d == null) snap = true;
-      else this._u -= d; // (same place on screen, measured from the new anchor)
+      else this._y += d; // (same place on screen, measured from the new anchor)
     }
     this._anchor = anchor;
     const t = performance.now(), dt = t - this._lastFollow;
     this._lastFollow = t;
-    if (snap || dt > 250) this._u = u;
-    else this._u += (u - this._u) * (1 - Math.exp(-dt / GLIDE_MS));
+    if (snap || dt > 250) this._y = y;
+    else this._y += (y - this._y) * (1 - Math.exp(-dt / GLIDE_MS));
     this._render();
   }
 
   // Put the lines in the window where the scroll position says.
   _render() {
-    const A = this._anchor, H = this._lineH;
-    if (!A || !H) return;
-    this.view.style.height = `${(SHOWN_LINES * H).toFixed(1)}px`;
+    const A = this._anchor, VH = this._viewH;
+    if (!A || !VH) return;
+    this.view.style.height = `${VH}px`;
     const want = new Map();
-    for (let j = Math.ceil(this._u - 2 + 1e-6); j <= Math.floor(this._u + SHOWN_LINES - 1); j++) {
-      const line = this._step(A, j);
-      if (line) want.set(line.key, { line, y: (j - this._u + 1) * H });
+    want.set(A.key, { line: A, y: this._y });
+    for (let l = this._prev(A), y = this._y, i = 0; l && y > 0 && i < 6; l = this._prev(l), i++) {
+      y -= l.H;
+      want.set(l.key, { line: l, y });
+    }
+    for (let l = this._next(A), y = this._y + A.H, i = 0; l && y < VH && i < 6; l = this._next(l), i++) {
+      want.set(l.key, { line: l, y });
+      y += l.H;
     }
     for (const [key, s] of this.slots) if (!want.has(key)) { s.el.remove(); this.slots.delete(key); }
     for (const [key, { line, y }] of want) {
       let s = this.slots.get(key);
       if (!s) { s = this._slot(line); this.slots.set(key, s); }
-      if (s.h !== H) { s.h = H; s.el.style.height = `${H}px`; }
       s.el.style.transform = `translateY(${y.toFixed(1)}px)`;
     }
     this._placeCursor();
@@ -396,6 +421,7 @@ export class ScoreView {
     s.loop = el('div'); s.marks = el('div'); s.pins = el('div'); s.degs = el('div');
     s.overlay.append(s.loop, s.marks, s.pins, s.degs);
     s.el.append(s.clip, s.overlay);
+    s.el.style.height = `${line.H}px`;
     const svg = this.chunks.get(line.c).svg.cloneNode(true);
     svg.style.position = 'absolute';
     svg.style.left = '0';
@@ -537,7 +563,7 @@ export class ScoreView {
       const g = L.geo.get(m);
       const f = L.lenQ ? (g.q0 + Math.min(Math.max(q, 0), g.lenQ)) / L.lenQ : 0;
       const t = this._target(L, f);
-      this._scrollTo(t.anchor, t.u, false);
+      this._scrollTo(t.anchor, t.y, false);
     } else this._placeCursor();
   }
   _placeCursor() {
@@ -557,8 +583,8 @@ export class ScoreView {
     if (!this.osmd) return;
     const L = this._lineOf(0);
     if (!L) return;
-    if (this._anchor?.key === L.key && this._u >= 1) return;
-    this._scrollTo(L, 1, true);
+    if (this._anchor?.key === L.key && Math.abs(this._y) < 0.5) return;
+    this._scrollTo(L, 0, true);
   }
 
   setSelected(m) {
@@ -590,9 +616,9 @@ export class ScoreView {
     for (const s of this.slots.values()) s.el.remove();
     this.slots.clear();
     this.chunks.clear();
-    this._lineH = 0;
+    this._viewH = 0;
     this._anchor = null;
-    this._u = 0;
+    this._y = 0;
     this._cur = null;
     this._selM = null;
     this._loopSpans = this._pinMs = this._marks = null;
