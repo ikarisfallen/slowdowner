@@ -35,7 +35,6 @@ export class ScoreView {
     this.degEls = document.createElement('div');
     this.markEls = document.createElement('div');
     this.overlay.append(this.loopEls, this.sel, this.markEls, this.pins, this.degEls, this.cursor);
-    this._greyed = [];
     this.inner.append(this.sheet, this.overlay);
     host.append(this.inner);
     this.osmd = null;
@@ -251,13 +250,11 @@ export class ScoreView {
     }).join('');
   }
 
-  // Chord degrees: a label under each note (in a row below the music) and the
-  // notes outside the chord greyed. info(m, q, pc) → { text, inChord } or null
-  // (no chord there); null instead of a function hides them.
+  // Chord degrees: a label under each note, in a row below the music.
+  // info(m, q, pc) → { text } or null (no chord there); null instead of a
+  // function hides them.
   setDegrees(info) {
     this._degInfo = info;
-    for (const g of this._greyed) g.classList.remove('score-nct');
-    this._greyed = [];
     this.degEls.innerHTML = '';
     this.inner.style.paddingBottom = '';
     if (!info || !this.osmd?.GraphicSheet) return;
@@ -272,15 +269,12 @@ export class ScoreView {
         const q = se.relInMeasureTimestamp.RealValue * 4;
         const labels = [];
         for (const gve of se.graphicalVoiceEntries || []) {
-          let anyIn = false, anyNote = false;
           for (const gn of gve.notes) {
             const n = gn.sourceNote;
             if (!n || n.isRest() || !n.Pitch) continue;
             const ht = n.Pitch.getHalfTone(), pc = ((ht % 12) + 12) % 12;
             const d = info(m, q, pc);
-            if (!d) { anyIn = true; continue; }
-            anyNote = true;
-            if (d.inChord) anyIn = true;
+            if (!d) continue;
             // a tied-over note: only labelled again if the chord changed under it
             const tie = n.NoteTie, cont = tie && tie.StartNote !== n;
             if (cont && tieText.get(tie) === d.text) continue;
@@ -289,16 +283,11 @@ export class ScoreView {
             const x = this._ox + (ps.AbsolutePosition.x + (ps.BorderLeft + ps.BorderRight) / 2) * unit;
             labels.push({ ...d, x, ht });
           }
-          // grey the note (stem, accidental and all) when none of its pitches is in the chord
-          if (anyNote && !anyIn) {
-            const g = gve.notes[0]?.getSVGGElement?.();
-            if (g) { g.classList.add('score-nct'); this._greyed.push(g); }
-          }
         }
         labels.sort((a, b) => b.ht - a.ht); // top note first
         stack = Math.max(stack, labels.length);
         labels.forEach((l, k) => html.push(
-          `<i class="score-deg${l.inChord ? '' : ' off'}" style="left:${l.x.toFixed(1)}px;top:${(y + k * 12).toFixed(1)}px">${l.text}</i>`));
+          `<i class="score-deg" style="left:${l.x.toFixed(1)}px;top:${(y + k * 12).toFixed(1)}px">${l.text}</i>`));
       }
     });
     this.degEls.innerHTML = html.join('');
@@ -410,7 +399,6 @@ export class ScoreView {
     this.loopEls.innerHTML = '';
     this._loopKey = '';
     this.degEls.innerHTML = '';
-    this._greyed = [];
     this.inner.style.paddingBottom = '';
     this.cursor.classList.add('hidden');
     this.sel.classList.add('hidden');

@@ -352,11 +352,9 @@ kbd { background: var(--panel-2); border: 1px solid var(--line); border-bottom-w
 .scorename { font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .scoreadd { cursor: pointer; }
 .score-loop { position: absolute; background: var(--loop); border-bottom: 3px solid var(--loop-line); border-radius: 4px; }
-/* chord degrees: a row of labels under the music; notes outside the chord greyed */
+/* chord degrees: a row of labels under the music */
 .score-deg { position: absolute; transform: translateX(-50%); font: 600 11px/12px system-ui, -apple-system, "Segoe UI", sans-serif;
   font-style: normal; color: #9fc0ff; white-space: nowrap; }
-.score-deg.off { color: #7d8594; font-weight: 500; }
-.score-sheet .score-nct path, .score-sheet .score-nct rect { fill: #6b7385 !important; stroke: #6b7385 !important; }
 .scoreopt { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--muted); margin-top: 8px; cursor: pointer; }
 .scoreopt input { width: 18px; height: 18px; accent-color: var(--accent); }
 /* the empty form (choruses after the score's own) sits on top of the score strip, out of sight until its turn */

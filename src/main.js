@@ -309,7 +309,7 @@ function render() {
       <button class="btn ghost hidden" id="scoreRemove">Remove</button>
     </div>
     <label class="scoreopt hidden" id="scoreFormOpt"><input type="checkbox" id="scoreForm" /> Keep the form going to the end of the track (empty bars with the chords)</label>
-    <label class="scoreopt hidden" id="scoreDegOpt"><input type="checkbox" id="scoreDeg" /> Chord degrees under the notes (notes outside the chord greyed)</label>
+    <label class="scoreopt hidden" id="scoreDegOpt"><input type="checkbox" id="scoreDeg" /> Chord degrees under the notes</label>
 
     <div class="control" style="margin-top:2px">
       <button class="disclosure" id="markersToggle"><span id="markersChev">▸</span> <span id="markersToggleLabel">Show markers (0)</span></button>
@@ -1785,7 +1785,7 @@ function applyDegrees() {
   else {
     scoreView.setDegrees((m, q, pc) => {
       const c = chordAt(P, m, q);
-      return c && !c.noChord ? { text: degreeLabel(pc, c), inChord: c.tones.has(pc) } : null;
+      return c && !c.noChord ? { text: degreeLabel(pc, c) } : null;
     });
   }
   fitStrips();
