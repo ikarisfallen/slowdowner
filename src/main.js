@@ -853,7 +853,7 @@ function checkCountIn() {
   const L = state.draftLoop, raw = state.engine.getPosition();
   if (raw < L.start) return; // (an intro before the loop plays into it)
   const lat = state.engine.latency || 0;
-  const heard = raw - lat / 2 - (lat / 2) * state.speed + 0.015 * state.speed;
+  const heard = raw - lat / 2 - (lat / 2) * state.speed + 0.015 * state.speed - outputDelay() * state.speed;
   if (heard >= L.end - 0.008 || raw >= (state.buffer?.duration ?? Infinity) - 0.02) startCountIn();
 }
 
@@ -934,10 +934,17 @@ function pausePlayback() {
 // ahead by its processing delay (about half input-side, half output-side, the
 // output half scaled by speed), and it's refreshed every 30 ms (~15 ms old).
 // Just after a loop wraps, what you hear is still the loop's end.
+// How long sound takes to get from the audio graph to your ears (the
+// device's audio output, Bluetooth headphones …), as the browser reports it.
+function outputDelay() {
+  const c = state.audioCtx;
+  const d = (c?.baseLatency || 0) + (c?.outputLatency || 0);
+  return d > 0 && d < 1 ? d : 0;
+}
 function heardPosition() {
   const lat = state.engine.latency || 0;
   const raw = state.engine.getPosition();
-  const t = raw - lat / 2 - (lat / 2) * state.speed + 0.015 * state.speed;
+  const t = raw - lat / 2 - (lat / 2) * state.speed + 0.015 * state.speed - outputDelay() * state.speed;
   const loop = state.loopOn ? state.draftLoop : null;
   if (performance.now() < countIn.until) return loop ? Math.max(loop.start, t) : t; // (just after a count-in: the loop's start)
   if (loop && raw >= loop.start && t < loop.start && loop.end > loop.start) return Math.max(loop.start, loop.end - (loop.start - t));
