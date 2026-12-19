@@ -361,6 +361,14 @@ export class ScoreView {
     if (follow) this.reveal(x);
   }
 
+  // Back to the first bar (force: even if you scrolled by hand just now).
+  showStart(force = false) {
+    if (!this._win) return;
+    if (!force && Date.now() - this._userScrollAt < 3000) return;
+    if (this._win[0] > 0) this._drawWindow(0);
+    this._scrollTo(0);
+  }
+
   reveal(x, force = false) {
     if (!force && Date.now() - this._userScrollAt < 3000) return;
     const h = this.host, w = h.clientWidth;

@@ -1822,6 +1822,7 @@ function updateScoreCursor(pos) {
   showChorus(k);
   const inBar = cur ? Math.max(0, q - cur.startQ) : 0;
   activeView().setCursor(cur && cur.chorus === shownChorus ? cur.m : null, inBar, true);
+  if (sc.map && q < -1e-6) scoreView.showStart(); // before bar 1 (an intro): the music waits at its start
   let label = '';
   if (cur) {
     const c = chordAt(sc.parsed, cur.m, inBar);
@@ -2026,6 +2027,14 @@ async function refreshScoreFromDb() {
     rebuildScoreMap();
     syncScoreUI();
   }
+}
+
+// ⏮ / Home: the song, and the sheet music, back to the start.
+function goToStart() {
+  if (!state.engine) return;
+  state.engine.seek(0);
+  updatePlayhead(0);
+  if (state.score && scoreView?.ready && !state.scoreSync) { showChorus(0); scoreView.showStart(true); }
 }
 
 // ---------- library ----------
@@ -2616,7 +2625,7 @@ function wireShell() {
   });
 
   $('#playBtn').onclick = () => togglePlay();
-  $('#toStart').onclick = () => { if (state.engine) { state.engine.seek(0); updatePlayhead(0); } };
+  $('#toStart').onclick = () => goToStart();
   $('#rewind').onclick = () => nudge(-1); // back 1s; keeps playing if it was playing
   $('#zoomIn').onclick = () => { wave.zoomBy(2); updateZoomReadout(); };
   $('#zoomOut').onclick = () => { wave.zoomBy(0.5); updateZoomReadout(); };
@@ -2714,7 +2723,7 @@ function wireShell() {
     else if (e.key === ',') markerNav(-1);
     else if (e.key === '.') markerNav(1);
     else if (e.key.toLowerCase() === 'b' && state.scoreSync) scoreSetBar();
-    else if (e.code === 'Home') { if (state.engine) { state.engine.seek(0); updatePlayhead(0); } }
+    else if (e.code === 'Home') goToStart();
   });
 
   // PWA install
