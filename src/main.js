@@ -258,30 +258,26 @@ function render() {
       <div class="scorestrip" id="scoreStrip"></div>
       <div class="scorestrip offstage" id="formStrip"></div>
       <div class="scoremsg muted hidden" id="scoreMsg"></div>
-      <div class="scorebar">
-        <span class="mono scorebarno" id="scoreBarNo"></span>
-        <span class="muted scorestatus" id="scoreStatus"></span>
-        <span style="flex:1"></span>
-        <button class="chip" id="scoreSyncBtn" title="Line the sheet music up with the recording">Sync</button>
-      </div>
-      <div class="scoresync hidden" id="scoreSyncTools">
-        <button class="btn primary scoreset" id="scoreSet" title="Pin the picked bar's first beat to the playhead (B)">Bar 1 starts now</button>
-        <button class="btn" id="scoreUnpin" title="Remove the picked bar's sync point">Unpin</button>
-        <button class="btn ghost" id="scoreClear" title="Remove all sync points">Clear</button>
-      </div>
-      <div class="scoresynchint muted hidden" id="scoreSyncHint">Play the song and press the button on the first beat of each bar (a slower speed makes it easier), or pause right on a bar's first beat and press it. Tap a bar in the music to pick it. Bar lines show on the waveform while syncing.</div>
     </div>
     <div class="wavetools">
-      <span class="wavetools-l">
-        <button class="btn zoombtn" id="zoomIn" title="Zoom in" aria-label="Zoom in">${ICON_ZOOM_IN}</button>
-        <button class="btn zoombtn" id="zoomOut" title="Zoom out" aria-label="Zoom out">${ICON_ZOOM_OUT}</button>
-        <span class="mono muted" id="zoomLevel" title="Zoom level (1× = whole song)">1×</span>
+      <span class="wavetools-l scorebar hidden" id="scoreBar">
+        <button class="chip" id="scoreSyncBtn" title="Line the sheet music up with the recording">Sync</button>
+        <span class="muted scorestatus" id="scoreStatus"></span>
       </span>
       <span class="wavetools-r">
+        <span class="mono muted zoomlevel" id="zoomLevel" title="Zoom level (1× = whole song)">1×</span>
+        <button class="btn zoombtn" id="zoomIn" title="Zoom in" aria-label="Zoom in">${ICON_ZOOM_IN}</button>
+        <button class="btn zoombtn" id="zoomOut" title="Zoom out" aria-label="Zoom out">${ICON_ZOOM_OUT}</button>
         <button class="btn zoombtn" id="zoomFit" title="Fit whole song" aria-label="Fit whole song">⤢</button>
         <button class="btn zoombtn" id="zoomMarkers" title="Frame the first to last marker" aria-label="Frame the first to last marker" disabled>${ICON_FRAME}</button>
       </span>
     </div>
+    <div class="scoresync hidden" id="scoreSyncTools">
+        <button class="btn primary scoreset" id="scoreSet" title="Pin the picked bar's first beat to the playhead (B)">Bar 1 starts now</button>
+        <button class="btn" id="scoreUnpin" title="Remove the picked bar's sync point">Unpin</button>
+        <button class="btn ghost" id="scoreClear" title="Remove all sync points">Clear</button>
+      </div>
+    <div class="scoresynchint muted hidden" id="scoreSyncHint">Play the song and press the button on the first beat of each bar (a slower speed makes it easier), or pause right on a bar's first beat and press it. Tap a bar in the music to pick it. Bar lines show on the waveform while syncing.</div>
     <div class="timerow"><span class="mono" id="curTime">0:00</span><span class="mono muted" id="loopReadout">No loop set</span><span class="mono muted" id="durTime">0:00</span></div>
 
     <div class="transportrow">
@@ -1437,7 +1433,6 @@ let formView = null; // the empty form (choruses 2, 3 …)
 let shownChorus = 0;
 let shownForm = false;
 let scoreGen = 0;
-let scoreBarShown = '';
 const scoreCfg = () => state.song?.settings?.score || null;
 const activeView = () => (shownForm ? formView : scoreView);
 
@@ -1536,7 +1531,6 @@ async function loadScore(song) {
   state.score = null;
   state.scoreSync = false;
   state.scoreSel = null;
-  scoreBarShown = '';
   scoreView?.clear();
   formView?.clear();
   shownChorus = 0;
@@ -1632,12 +1626,6 @@ function updateScoreCursor(pos) {
   const inBar = cur ? Math.max(0, q - cur.startQ) : 0;
   activeView().setCursor(cur && cur.chorus === shownChorus ? cur.m : null, inBar, true);
   if (sc.map && q < -1e-6) scoreView.showStart(); // before bar 1 (an intro): the music waits at its start
-  let label = '';
-  if (cur) {
-    const c = chordAt(sc.parsed, cur.m, inBar);
-    label = barName(cur) + (c ? ` · ${c.name}` : '');
-  }
-  if (label !== scoreBarShown) { scoreBarShown = label; $('#scoreBarNo').textContent = label; }
   refreshScoreMarks(); // (cheap unless the markers, loop or chorus changed)
 }
 
@@ -1739,6 +1727,7 @@ function syncScoreUI() {
   const cfg = scoreCfg();
   const sc = state.score;
   $('#scoreWrap').classList.toggle('hidden', !cfg);
+  $('#scoreBar').classList.toggle('hidden', !cfg);
   $('#scoreName').textContent = cfg ? cfg.name : '';
   $('#scoreAddLabel').textContent = cfg ? 'Replace…' : 'Add…';
   $('#scoreRemove').classList.toggle('hidden', !cfg);
@@ -1754,7 +1743,7 @@ function syncScoreUI() {
   $('#scoreSyncTools').classList.toggle('hidden', !syncing);
   $('#scoreSyncHint').classList.toggle('hidden', !syncing);
   const P = cfg?.sync || [];
-  $('#scoreStatus').textContent = sc && !P.length && !syncing ? 'Not lined up with the recording yet' : '';
+  $('#scoreStatus').textContent = sc && !P.length && !syncing ? 'Not synced yet' : '';
   if (syncing) {
     const b = state.scoreSel != null && state.scoreSel < tBarCount() ? tBar(state.scoreSel) : null;
     $('#scoreSet').textContent = b ? `${barName(b)} starts now` : 'Pick a bar';

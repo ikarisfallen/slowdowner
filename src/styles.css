@@ -85,9 +85,16 @@ canvas.wave { display: block; width: 100%; height: 150px; touch-action: none; }
 .timerow { display: flex; justify-content: space-between; margin-top: 8px; color: var(--muted); font-size: 13px; }
 .wavetools { display: flex; justify-content: space-between; align-items: center; gap: 6px; margin-top: 8px; }
 .wavetools-l, .wavetools-r { display: flex; align-items: center; gap: 6px; }
-.wavetools-r { justify-content: flex-end; }
-.wavetools .zoombtn { width: 44px; min-height: 40px; padding: 0; justify-content: center; font-size: 18px; }
-#zoomLevel { font-size: 13px; min-width: 40px; padding-left: 4px; }
+.wavetools-l { min-width: 0; flex: 1; }
+.wavetools-l.hidden { display: none; }
+.wavetools-r { justify-content: flex-end; flex: none; margin-left: auto; gap: 4px; }
+.wavetools .zoombtn { width: 40px; min-height: 40px; padding: 0; justify-content: center; font-size: 18px; }
+.scorestatus:empty { display: none; }
+@media (max-width: 420px) {
+  .wavetools .zoombtn { width: 34px; font-size: 16px; }
+  .wavetools-r { gap: 3px; }
+}
+#zoomLevel { font-size: 12px; min-width: 22px; padding: 0 2px 0 0; text-align: right; }
 
 /* Transport */
 .transport { display: flex; align-items: center; gap: 12px; margin-top: 12px; }
@@ -320,9 +327,8 @@ kbd { background: var(--panel-2); border: 1px solid var(--line); border-bottom-w
   border-right: 5px solid transparent; border-top: 8px solid #ffd166; }
 .score-cursor.hidden, .score-sel.hidden { display: none; }
 .scoremsg { font-size: 13px; padding: 6px 2px 0; }
-.scorebar { display: flex; align-items: center; gap: 8px; margin-top: 6px; min-height: 38px; }
-.scorebarno { font-size: 13px; }
-.scorestatus { font-size: 12px; }
+.scorestatus { font-size: 12px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.scorebar .chip { flex: none; }
 .scoresync { display: flex; gap: 8px; margin-top: 6px; }
 .scoresync .scoreset { flex: 1; min-height: var(--tap); }
 .scoresynchint { font-size: 12px; margin-top: 6px; }
@@ -339,7 +345,6 @@ kbd { background: var(--panel-2); border: 1px solid var(--line); border-bottom-w
 /* the empty form (choruses after the score's own) sits on top of the score strip, out of sight until its turn */
 .scorewrap { position: relative; }
 .scorestrip.offstage { position: absolute; top: 0; left: 0; right: 0; visibility: hidden; pointer-events: none; }
-.scorebarno { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* markers in the music: a line in the marker's colour with its number at the top */
 .score-mark { position: absolute; width: 2px; margin-left: -1px; background: var(--c); opacity: 0.9; }
 .score-mark b { position: absolute; left: 50%; transform: translateX(-50%); min-width: 14px; padding: 2px 3px; border-radius: 4px;
