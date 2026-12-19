@@ -326,7 +326,7 @@ kbd { background: var(--panel-2); border: 1px solid var(--line); border-bottom-w
   border: 1px solid var(--line); border-radius: 12px; min-height: 40px; }
 .score-inner { position: relative; }
 .score-work { position: absolute; top: 0; left: 0; visibility: hidden; pointer-events: none; z-index: -1; }
-.score-view { position: relative; overflow: hidden; }
+.score-view { position: relative; overflow: hidden; touch-action: none; cursor: grab; } /* (a drag scrolls the music) */
 .score-line { position: absolute; top: 0; left: 0; right: 0; will-change: transform; }
 .score-clip { position: absolute; top: 0; left: 0; right: 0; overflow: hidden; }
 .score-overlay { position: absolute; inset: 0; pointer-events: none; }

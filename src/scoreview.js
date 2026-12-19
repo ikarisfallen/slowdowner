@@ -24,6 +24,7 @@ const LINES_PER_CHUNK = 8;
 const KEEP_CHUNKS = 6;
 const SHOWN_LINES = 2.5;
 const GLIDE_MS = 160; // how quickly the scrolling catches up (smoothing)
+const MANUAL_HOLD_MS = 3000; // after scrolling by hand, how long before following the cursor again
 
 let osmdLib = null;
 const loadLib = () => (osmdLib ??= import('opensheetmusicdisplay'));
@@ -51,12 +52,27 @@ export class ScoreView {
     this._lastFollow = 0;
     this.layout = { barsPerLine: 4, zoom: 0.9 };
 
-    // a tap on a bar
+    // a tap on a bar, or a drag (finger or mouse) to scroll the music by hand
     let down = null;
-    host.addEventListener('pointerdown', (e) => { down = { x: e.clientX, y: e.clientY }; });
+    host.addEventListener('pointerdown', (e) => {
+      if (e.button > 0) return;
+      down = { x: e.clientX, y: e.clientY, lastY: e.clientY, dragging: false, id: e.pointerId };
+    });
+    host.addEventListener('pointermove', (e) => {
+      if (!down || e.pointerId !== down.id) return;
+      if (!down.dragging && Math.abs(e.clientY - down.y) > 8) {
+        down.dragging = true;
+        down.lastY = e.clientY;
+        try { host.setPointerCapture(e.pointerId); } catch {}
+      }
+      if (down.dragging) {
+        this.scrollBy(e.clientY - down.lastY);
+        down.lastY = e.clientY;
+      }
+    });
     host.addEventListener('pointerup', (e) => {
       if (!down) return;
-      const moved = Math.abs(e.clientX - down.x) > 8 || Math.abs(e.clientY - down.y) > 8;
+      const moved = down.dragging || Math.abs(e.clientX - down.x) > 8 || Math.abs(e.clientY - down.y) > 8;
       down = null;
       if (moved) return;
       const s = [...this.slots.values()].find((t) => t.el.contains(e.target));
@@ -66,6 +82,12 @@ export class ScoreView {
       if (hit) this.onTap?.(hit);
     });
     host.addEventListener('pointercancel', () => (down = null));
+    // the mouse wheel / trackpad
+    host.addEventListener('wheel', (e) => {
+      if (!this._anchor || Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
+      const k = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? this._viewH : 1;
+      if (this.scrollBy(-e.deltaY * k)) e.preventDefault(); // (at either end, the page scrolls instead)
+    }, { passive: false });
 
     // a new width (turning the phone, resizing the window): lay the lines out again
     this._w = 0;
@@ -386,6 +408,33 @@ export class ScoreView {
     this._render();
   }
 
+  // Scroll by hand (dy px: positive moves the music down, to earlier
+  // lines). While playing, following the cursor waits a few seconds, then
+  // glides back.
+  // Returns whether it moved.
+  scrollBy(dy) {
+    if (!this._anchor || !dy) return false;
+    const before = `${this._anchor.key}:${this._y}`;
+    this._y += dy;
+    // measure from a line that's in view
+    let A = this._anchor;
+    for (let i = 0; i < 50; i++) {
+      const p = this._y > 0 ? this._prev(A) : null;
+      if (p) { A = p; this._y -= p.H; continue; }
+      const n = this._y + A.H < 0 ? this._next(A) : null;
+      if (n) { this._y += A.H; A = n; continue; }
+      break;
+    }
+    this._anchor = A;
+    // not past the first line's top, nor the last line's bottom
+    if (!this._prev(A) && this._y > 0) this._y = 0;
+    if (!this._next(A)) this._y = Math.max(this._y, Math.min(0, this._viewH - A.H));
+    if (`${A.key}:${this._y}` === before) return false;
+    this._manualUntil = performance.now() + MANUAL_HOLD_MS;
+    this._render();
+    return true;
+  }
+
   // Put the lines in the window where the scroll position says.
   _render() {
     const A = this._anchor, VH = this._viewH;
@@ -422,6 +471,7 @@ export class ScoreView {
     s.overlay.append(s.loop, s.marks, s.pins, s.degs);
     s.el.append(s.clip, s.overlay);
     s.el.style.height = `${line.H}px`;
+    s.el.dataset.bars = `${line.a + 1}-${line.b + 1}`; // (written bars, numbered from 1)
     const svg = this.chunks.get(line.c).svg.cloneNode(true);
     svg.style.position = 'absolute';
     svg.style.left = '0';
@@ -562,6 +612,13 @@ export class ScoreView {
     if (L) {
       const g = L.geo.get(m);
       const f = L.lenQ ? (g.q0 + Math.min(Math.max(q, 0), g.lenQ)) / L.lenQ : 0;
+      const now = performance.now();
+      if (now < (this._manualUntil || 0)) {
+        // (scrolled by hand just now: leave it there; afterwards glide back)
+        this._lastFollow = now;
+        this._placeCursor();
+        return;
+      }
       const t = this._target(L, f);
       this._scrollTo(t.anchor, t.y, false);
     } else this._placeCursor();
