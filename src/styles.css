@@ -303,27 +303,6 @@ kbd { background: var(--panel-2); border: 1px solid var(--line); border-bottom-w
 .diagcopy { width: 100%; height: 160px; margin-top: 8px; font-size: 11px; background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 8px; }
 .diagcopy.hidden { display: none; }
 
-/* Metronome row: detect beats, then Click + which beats */
-.metrorow { display: flex; align-items: center; gap: 8px; margin-top: 8px; min-height: 40px; }
-.metrobtn { min-height: 40px; padding: 6px 12px; gap: 6px; }
-.metrobtn:disabled { opacity: 0.6; }
-.metroctl { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; }
-.metroctl.hidden { display: none; }
-.metroon { display: inline-flex; align-items: center; gap: 6px; font-size: 14px; cursor: pointer; }
-.metroon input { width: 18px; height: 18px; accent-color: var(--accent); }
-.metroseg .seg-btn { min-width: 44px; min-height: 38px; }
-.metrobpm { font-size: 12px; margin-left: auto; white-space: nowrap; }
-
-/* Metronome second row: click volume + beat offset for 2/4 and 1/4 */
-.metrorow2 { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
-.metrorow2.hidden { display: none; }
-.metrolbl { font-size: 13px; flex: none; }
-.metrorow2 input[type="range"] { flex: 1; min-width: 60px; height: 32px; }
-.metroval { font-size: 12px; width: 36px; flex: none; }
-.metrooffset { flex: none; }
-.metrooffset .seg-btn { min-width: 34px; min-height: 38px; padding: 0; }
-.metrooffset .seg-btn:disabled { opacity: 0.35; }
-.metrooffset.dim { opacity: 0.4; }
 
 /* Sheet music: a strip under the waveform (one long line of music that scrolls
    sideways), our own cursor / picked-bar / sync-pin layer on top of it */

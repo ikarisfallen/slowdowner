@@ -133,7 +133,7 @@ export async function createMultiEngine(ctx, destination, engineOpts = {}) {
     get duration() {
       return tracks.reduce((m, t) => Math.max(m, t.engine.duration), 0);
     },
-    // processing delay of whichever engine is playing (the metronome uses it)
+    // processing delay of whichever engine is playing (the sheet music cursor uses it)
     get latency() {
       return lead()?.latency || 0;
     },
