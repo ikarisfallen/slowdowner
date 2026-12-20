@@ -292,6 +292,9 @@ function render() {
     <div class="loopsizerow">
       ${segLine({ id: 'span', label: `<button class="chip looptoggle" id="loopToggle" title="Loop on/off (L) — loops the marker span at the playhead (or the whole song)">${ICON_LOOP}</button>`, values: [1, 2, 3, 4, 5, 6], min: 1, max: 99, title: 'Loop size (in markers)' })}
     </div>
+    <div class="speedrow">
+      ${segLine({ id: 'speed', label: 'Speed', values: [35, 50, 65, 75, 85, 100], min: 25, max: 150, title: 'Playback speed (%)' })}
+    </div>
     <label class="scoreopt" id="countInOpt"><input type="checkbox" id="countIn" /> 4-beat count-in each time the loop starts again <span class="countin-beat mono hidden" id="countInBeat"></span></label>
 
     <div id="trackMix" class="trackmix hidden"></div>
@@ -324,7 +327,6 @@ function render() {
     </div>
 
     <div class="control">
-      ${segLine({ id: 'speed', label: 'Speed', values: [35, 50, 65, 75, 85, 100], min: 25, max: 150, title: 'Playback speed (%)' })}
       <div class="ctlrow" title="Pitch (semitones)">
         <span class="ctllabel muted">Pitch</span>
         <div class="segline" id="pitchSeg">
