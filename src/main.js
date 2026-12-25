@@ -58,6 +58,9 @@ const ICON_PAUSE = `<svg class="ic-pause" viewBox="0 0 24 24" fill="currentColor
 const ICON_REWIND = `<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M11 12 20 5.5v13z"/><path d="M2 12 11 5.5v13z"/></svg>`;
 const ICON_LIBRARY = `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h10"/></svg>`;
 const ICON_SAVE = `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 3h11l3 3v15H5z"/><path d="M8 3v5h7V3M8 21v-7h8v7"/></svg>`;
+const ICON_RECORD = `<svg viewBox="0 0 24 24" aria-hidden="true"><circle class="ic-rec" cx="12" cy="12" r="7.5"/><rect class="ic-recstop" x="6" y="6" width="12" height="12" rx="2"/></svg>`;
+const ICON_METRONOME = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 3h6l4 18H5zM6.5 15h11M12 15l6.5-9.5"/></svg>`;
+const ICON_LIST = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01"/></svg>`;
 const ICON_TRASH = `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6"/></svg>`;
 // magnifier: round lens with a + / − inside, handle to the lower right
 const ICON_ZOOM_IN = `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><circle cx="10" cy="10" r="6.5"/><path d="M15 15l5.5 5.5M7 10h6M10 7v6"/></svg>`;
@@ -242,6 +245,20 @@ function render() {
     <div class="songlist" id="songlist"></div>
   </aside>
 
+  <div class="drawer-backdrop" id="markersBackdrop"></div>
+  <div class="popup hidden" id="markersPanel" role="dialog" aria-label="Markers">
+    <div class="drawer-head">
+      <h2>Markers</h2>
+      <span style="flex:1"></span>
+      <button class="iconbtn" id="markersClose" title="Close (Esc)" aria-label="Close markers">✕</button>
+    </div>
+    <div class="markerhead">
+      <label class="checkall"><input type="checkbox" id="markerSelectAll" /><span class="muted" style="font-size:12px">Select all</span></label>
+      <button class="btn" id="deleteSelectedMarkers" disabled>Delete selected</button>
+    </div>
+    <div class="savedloops" id="markerlist"></div>
+  </div>
+
   <div class="panel" id="emptyState">
     <div class="playerhead">
       <h2>Slowdowner</h2>
@@ -284,35 +301,68 @@ function render() {
     <div class="transportrow">
       <button class="btn tbtn" id="toStart" title="Back to start">⏮</button>
       <button class="btn rwbtn tbtn" id="rewind" title="Back 1 second">${ICON_REWIND}</button>
-      <button class="playbtn-sm tbtn" id="playBtn" aria-label="Play/Pause">${ICON_PLAY}${ICON_PAUSE}</button>
+      <button class="btn tbtn" id="gradeRec" title="Record a take: counts in, then records you playing along" aria-label="Record a take">${ICON_RECORD}</button>
+      <button class="playbtn-sm tbtn" id="playBtn" title="Play/pause (with your take, if there is one)" aria-label="Play/Pause">${ICON_PLAY}${ICON_PAUSE}</button>
+      <button class="btn tbtn" id="countIn" title="4-beat count-in each time the loop starts again" aria-label="4-beat count-in">${ICON_METRONOME}<span class="countin-beat mono hidden" id="countInBeat"></span></button>
+    </div>
+    <div class="transportrow markerrow">
       <button class="btn tbtn" id="prevMarker" title="Previous marker (,) — moves the loop when a marker loop is on">◀</button>
       <button class="btn primary tbtn" id="addMarker" title="Add marker (M)">＋</button>
       <button class="btn tbtn" id="nextMarker" title="Next marker (.) — moves the loop when a marker loop is on">▶</button>
       <button class="btn tbtn" id="deleteCurrentMarker" title="Delete the marker at the playhead" disabled>🗑</button>
+      <button class="btn tbtn" id="markersOpen" title="All markers" aria-label="All markers" aria-haspopup="dialog"><span class="markersicon">${ICON_LIST}<span class="mono" id="markersCount">0</span></span></button>
     </div>
+    <div class="grademsg" id="gradeMsg" role="status"></div>
+    <div class="gradewarn hidden" id="gradeWarn"><b>The song was recorded along with your bass.</b> Some of what was graded is the recording. If you use an amp over USB, turn the phone’s Bluetooth off and play the song through the USB device. On speakers, use headphones. Then record again.</div>
     <div class="loopsizerow">
       ${segLine({ id: 'span', label: `<button class="chip looptoggle" id="loopToggle" title="Loop on/off (L) — loops the marker span at the playhead (or the whole song)">${ICON_LOOP}</button>`, values: [1, 2, 3, 4, 5, 6], min: 1, max: 99, title: 'Loop size (in markers)' })}
     </div>
     <div class="speedrow">
       ${segLine({ id: 'speed', label: 'Speed', values: [35, 50, 65, 75, 85, 100], min: 25, max: 150, title: 'Playback speed (%)' })}
     </div>
-    <label class="scoreopt" id="countInOpt"><input type="checkbox" id="countIn" /> 4-beat count-in each time the loop starts again <span class="countin-beat mono hidden" id="countInBeat"></span></label>
-
-    <div id="gradeBox" class="trackmix gradebox hidden">
-      <button class="trackmix-head" id="gradeHead" aria-label="Show or hide grading"><span id="gradeChev">▸</span> <span class="trackmix-title">Grade my playing</span></button>
-      <div class="gradebody">
-        <div class="gradetools">
-          <button class="btn" id="gradeRec" title="Count in, then record yourself playing along">● Record a take</button>
-          <button class="btn ghost" id="gradeDelay" title="Plays clicks and listens for them, to find how late sound gets back to the app on this device">Measure delay</button>
-          <select id="gradeMic" class="eqselect hidden" aria-label="Input to record"></select>
+    <div id="trackMix" class="trackmix">
+      <button class="trackmix-head" aria-label="Show or hide the tracks"><span class="trackchev">▸</span> <span class="trackmix-title">Tracks</span> <span class="tracksum"></span></button>
+      <div class="trackbody">
+        <div id="trackRows"></div>
+        <div id="takeRow"></div>
+        <div class="control eqctl">
+          <div class="eqhead">
+            <button class="disclosure" id="eqToggle"><span id="eqChev">▸</span> EQ</button>
+            <label class="eqon"><input type="checkbox" id="eqOn" /> On</label>
+            <span style="flex:1"></span>
+            <select id="eqPreset" class="eqselect" aria-label="EQ preset"></select>
+            <button class="iconbtn" id="eqSave" title="Save as preset" aria-label="Save as preset">${ICON_SAVE}</button>
+            <button class="iconbtn" id="eqDelete" title="Delete this preset" aria-label="Delete this preset">${ICON_TRASH}</button>
+          </div>
+          <div id="eqPanel" class="eqpanel hidden">
+            <canvas id="eqCanvas" class="eqcanvas"></canvas>
+            <div class="eqbands" id="eqBands"></div>
+            <div class="eqedit">
+              <div class="eqrow eqrow-top">
+                <label class="eqbandon"><input type="checkbox" id="eqBandOn" /> Band <span id="eqBandNum">3</span></label>
+                <select id="eqType" class="eqselect" aria-label="Band type">${EQ_TYPES.map(([t, n]) => `<option value="${t}">${n}</option>`).join('')}</select>
+                <button class="btn ghost eqreset" id="eqBandReset" title="Reset this band">Reset</button>
+              </div>
+              <div class="eqrow"><span class="muted">Freq</span><input type="range" id="eqFreq" min="0" max="1000" step="1" /><span class="mono eqval" id="eqFreqVal"></span></div>
+              <div class="eqrow" id="eqGainRow"><span class="muted">Gain</span><input type="range" id="eqGain" min="-24" max="24" step="0.5" /><span class="mono eqval" id="eqGainVal"></span></div>
+              <div class="eqrow" id="eqQRow"><span class="muted">Q</span><input type="range" id="eqQ" min="0" max="1000" step="1" /><span class="mono eqval" id="eqQVal"></span></div>
+              <div class="eqrow"><span class="muted">Output</span><input type="range" id="eqOut" min="-24" max="12" step="0.5" /><span class="mono eqval" id="eqOutVal"></span></div>
+            </div>
+            <div class="eqhint muted">Drag a dot: ↔ frequency, ↕ boost/cut · scroll on the graph for width (Q) · double-tap a dot to flatten it</div>
+          </div>
         </div>
-        <div class="grademsg" id="gradeMsg" role="status"></div>
-        <div class="gradehint muted" id="gradeHint">Plays the loop with a count-in and records you playing along, then shows how early or late each note is against the recording. Wear closed headphones so only you are recorded. The recording stays on this device.</div>
-        <div id="gradeResult" class="hidden"></div>
+        <div class="control delayctl">
+          <div class="eqhead">
+            <span class="delayname">Delay</span>
+            <span class="mono" id="delayNow"></span>
+            <span style="flex:1"></span>
+            <button class="btn ghost" id="gradeDelay" title="Plays clicks and listens for them, to find how late sound gets back to the app on this device">Measure delay</button>
+          </div>
+          <select id="gradeMic" class="eqselect hidden" aria-label="Input to record"></select>
+          <div class="grademsg" id="delayMsg" role="status"></div>
+        </div>
       </div>
     </div>
-
-    <div id="trackMix" class="trackmix hidden"></div>
 
     <div class="control scorectl">
       <span class="muted scorectl-label">Sheet music</span>
@@ -330,17 +380,6 @@ function render() {
         <span class="seg">${['S', 'M', 'L'].map((z) => `<button class="seg-btn" data-ssize="${z}">${z}</button>`).join('')}</span></span>
     </div>
 
-    <div class="control" style="margin-top:2px">
-      <button class="disclosure" id="markersToggle"><span id="markersChev">▸</span> <span id="markersToggleLabel">Show markers (0)</span></button>
-      <div id="markersPanel" class="hidden">
-        <div class="markerhead">
-          <label class="checkall"><input type="checkbox" id="markerSelectAll" /><span class="muted" style="font-size:12px">Select all</span></label>
-          <button class="btn" id="deleteSelectedMarkers" disabled>Delete selected</button>
-        </div>
-        <div class="savedloops" id="markerlist"></div>
-      </div>
-    </div>
-
     <div class="control">
       <div class="ctlrow" title="Pitch (semitones)">
         <span class="ctllabel muted">Pitch</span>
@@ -352,33 +391,6 @@ function render() {
           <button class="seg-btn" data-pitchstep="12" title="Up an octave">+12</button>
           <button class="seg-btn segicon" id="pitchReset" title="Reset pitch to 0" aria-label="Reset pitch to 0">${ICON_RESET}</button>
         </div>
-      </div>
-    </div>
-
-    <div class="control eqctl">
-      <div class="eqhead">
-        <button class="disclosure" id="eqToggle"><span id="eqChev">▸</span> EQ</button>
-        <label class="eqon"><input type="checkbox" id="eqOn" /> On</label>
-        <span style="flex:1"></span>
-        <select id="eqPreset" class="eqselect" aria-label="EQ preset"></select>
-        <button class="iconbtn" id="eqSave" title="Save as preset" aria-label="Save as preset">${ICON_SAVE}</button>
-        <button class="iconbtn" id="eqDelete" title="Delete this preset" aria-label="Delete this preset">${ICON_TRASH}</button>
-      </div>
-      <div id="eqPanel" class="eqpanel hidden">
-        <canvas id="eqCanvas" class="eqcanvas"></canvas>
-        <div class="eqbands" id="eqBands"></div>
-        <div class="eqedit">
-          <div class="eqrow eqrow-top">
-            <label class="eqbandon"><input type="checkbox" id="eqBandOn" /> Band <span id="eqBandNum">3</span></label>
-            <select id="eqType" class="eqselect" aria-label="Band type">${EQ_TYPES.map(([t, n]) => `<option value="${t}">${n}</option>`).join('')}</select>
-            <button class="btn ghost eqreset" id="eqBandReset" title="Reset this band">Reset</button>
-          </div>
-          <div class="eqrow"><span class="muted">Freq</span><input type="range" id="eqFreq" min="0" max="1000" step="1" /><span class="mono eqval" id="eqFreqVal"></span></div>
-          <div class="eqrow" id="eqGainRow"><span class="muted">Gain</span><input type="range" id="eqGain" min="-24" max="24" step="0.5" /><span class="mono eqval" id="eqGainVal"></span></div>
-          <div class="eqrow" id="eqQRow"><span class="muted">Q</span><input type="range" id="eqQ" min="0" max="1000" step="1" /><span class="mono eqval" id="eqQVal"></span></div>
-          <div class="eqrow"><span class="muted">Output</span><input type="range" id="eqOut" min="-24" max="12" step="0.5" /><span class="mono eqval" id="eqOutVal"></span></div>
-        </div>
-        <div class="eqhint muted">Drag a dot: ↔ frequency, ↕ boost/cut · scroll on the graph for width (Q) · double-tap a dot to flatten it</div>
       </div>
     </div>
 
@@ -793,15 +805,15 @@ function applyEngineParams() {
 }
 
 // ---------- count-in ----------
-// Optional (off by default, per device): when the loop comes round, pause at
+// Optional (on by default, per device): when the loop comes round, pause at
 // its end, click four beats at the music's tempo there (from the synced sheet
 // music, else its tempo marking, else 120 BPM; at the current speed), then
 // start the loop again on what would be beat 5. Only while the app is on
 // screen (in the background timers run late; the loop is seamless there).
-let countInOn = localStorage.getItem('countIn') === '1';
+let countInOn = localStorage.getItem('countInOn') !== '0';
 const countIn = { active: false, timers: [], oscs: [], until: 0 };
 function countInWanted() {
-  return countInOn && state.loopOn && !!state.draftLoop && document.visibilityState === 'visible' && !grader.listening;
+  return countInOn && state.loopOn && !!state.draftLoop && document.visibilityState === 'visible';
 }
 // One beat (s, at the current speed) at song time `from`.
 function countInBeat(from) {
@@ -839,7 +851,7 @@ function startCountIn(from = state.draftLoop?.start) {
   state.engine.seek(from);
   const beat = countInBeat(from), t0 = ctx.currentTime + 0.02;
   const lat = state.engine.latency || 0;
-  const show = (k) => { const b = $('#countInBeat'); b.textContent = k ? String(k) : ''; b.classList.toggle('hidden', !k); };
+  const show = (k) => { const b = $('#countInBeat'); b.textContent = k ? String(k) : ''; b.classList.toggle('hidden', !k); $('#countIn').classList.toggle('counting', !!k); };
   for (let k = 0; k < 4; k++) {
     countInClick(t0 + k * beat, k === 0);
     countIn.timers.push(setTimeout(() => show(k + 1), (0.02 + k * beat) * 1000));
@@ -866,6 +878,7 @@ function cancelCountIn() {
   countIn.oscs = [];
   countIn.active = false;
   $('#countInBeat').classList.add('hidden');
+  $('#countIn').classList.remove('counting');
 }
 // Called every frame while playing: start the count-in when the loop's end is heard.
 function checkCountIn() {
@@ -926,13 +939,11 @@ async function togglePlay() {
   }
   // Looping and past the loop: back to its start. Before the loop (an intro,
   // a lead-in) plays from there and runs into the loop, which then repeats.
-  if (state.loopOn && state.draftLoop) {
-    const p = state.engine.getPosition();
-    if (p >= state.draftLoop.end) {
-      state.engine.seek(state.draftLoop.start);
-    }
-  }
+  let from = state.engine.getPosition(), moved = false;
+  if (state.loopOn && state.draftLoop && from >= state.draftLoop.end) { from = state.draftLoop.start; moved = true; }
+  if (moved || grader.hasTake) state.engine.seek(from); // (a take needs the exact spot)
   state.engine.play();
+  grader.started(ctx.currentTime + 0.02, from); // (the engine starts 20 ms ahead)
   nowPlaying();
 }
 function nowPlaying() {
@@ -981,32 +992,18 @@ const grader = createGrader({
   graphPosition: () => state.engine.getPosition() - (state.engine.latency / 2) * (1 + state.speed) + 0.015 * state.speed,
   outputDelay,
   toast,
-  // listening back to a take: put its speed, pitch and loop back
-  matchSettings({ speed, pitch, loop }) {
-    if (state.speed !== speed) setSpeed(speed * 100);
-    if (state.pitch !== pitch) setPitch(pitch);
-    const cur = state.loopOn && state.draftLoop;
-    if (!loop) state.loopOn = false;
-    else if (!cur || cur.start !== loop.start || cur.end !== loop.end) {
-      const i = state.markers.indexOf(loop.start), j = state.markers.indexOf(loop.end);
-      state.loopOn = true;
-      state.draftLoop = { ...loop };
-      state.markerLoopActive = i >= 0 && j > i;
-      if (state.markerLoopActive) { state.span = j - i; state.markerWinIdx = i; updateSpanSelect(); }
-    }
-    applyEngineParams();
-    updateLoopReadout();
-  },
-  settingsBack: () => applyEngineParams(), // (the count-in, if it's on, takes over the looping again)
-  playFrom(pos) {
-    if (state.playing) state.engine.pause(); // (starting over from another spot)
+  fmt,
+  countingIn: () => countIn.active,
+  moveTo(pos) { state.engine?.seek(pos); updatePlayhead(pos); },
+  // start again from `pos`, the song and the take together
+  restartAt(pos) {
+    state.engine.pause();
     state.engine.seek(pos);
     updatePlayhead(pos);
     state.engine.play();
-    if (!state.playing) nowPlaying();
-    return state.audioCtx.currentTime + 0.02; // (the engine starts 20 ms ahead)
+    grader.started(state.audioCtx.currentTime + 0.02, pos);
   },
-  trackRow: (i) => trackRow(i),
+  mixChanged: () => syncTrackHead(),
   row: (opts) => mixRow(opts),
 });
 
@@ -1047,12 +1044,14 @@ function setSpeed(pct) {
   state.speed = Math.max(25, Math.min(150, Math.round(pct))) / 100;
   syncSegLine('speed', Math.round(state.speed * 100));
   state.engine?.setSpeed(state.speed);
+  grader.sync();
   persistSettings();
 }
 function setPitch(st) {
   state.pitch = Math.max(-12, Math.min(12, Math.round(st)));
   syncPitchLine();
   state.engine?.setPitch(state.pitch);
+  grader.sync();
   persistSettings();
 }
 function syncControls() {
@@ -1062,19 +1061,21 @@ function syncControls() {
   updateLoopReadout();
 }
 
-// ---------- track mix (stems) ----------
+// ---------- tracks: stem and take volumes, EQ, the recording delay ----------
 // Folds away to one line: "Tracks — No Bass (110%), Bass (150%, Muted)".
 // Open or closed is remembered on this device.
 let tracksOpen = localStorage.getItem('tracksOpen') === '1';
-const trackSummary = () => state.tracks.map((t) => `${t.name} (${Math.round(t.volume * 100)}%${t.muted ? ', Muted' : ''})`).join(', ');
+const trackSummary = () => [...(state.tracks.length > 1 ? state.tracks : []), ...(grader.hasTake ? [{ name: 'My take', ...grader.mix }] : [])]
+  .map((t) => `${t.name} (${Math.round(t.volume * 100)}%${t.muted ? ', Muted' : ''})`).join(', ');
 function syncTrackHead() {
   const box = $('#trackMix');
-  if (!box || box.classList.contains('hidden')) return;
+  if (!box) return;
   box.classList.toggle('closed', !tracksOpen);
   box.querySelector('.trackchev').textContent = tracksOpen ? '▾' : '▸';
   const sum = box.querySelector('.tracksum');
-  sum.textContent = tracksOpen ? '' : `— ${trackSummary()}`;
-  sum.title = trackSummary();
+  const text = trackSummary();
+  sum.textContent = tracksOpen || !text ? '' : `— ${text}`;
+  sum.title = text;
 }
 // A mute button, name and volume slider. get() → { volume, muted }.
 function mixRow({ name, get, setVolume, setMuted }) {
@@ -1101,15 +1102,12 @@ function mixRow({ name, get, setVolume, setMuted }) {
   group.show();
   return group;
 }
-// A stem's row. It can be on the page twice (Tracks, and under a graded take):
-// a change in one shows in the other.
 function trackRow(i) {
   const changed = () => {
-    document.querySelectorAll(`.trackgroup[data-track="${i}"]`).forEach((g) => g.show());
     persistTrackMix();
     prepareBlendSoon(800); // the blend bakes in volumes/mutes
   };
-  const group = mixRow({
+  return mixRow({
     name: state.tracks[i].name,
     get: () => state.tracks[i],
     setVolume(v) {
@@ -1125,25 +1123,10 @@ function trackRow(i) {
       changed();
     },
   });
-  group.dataset.track = String(i);
-  return group;
 }
 function renderTrackMix() {
-  const box = $('#trackMix');
-  if (!box) return;
-  if (state.tracks.length <= 1) {
-    box.classList.add('hidden');
-    box.innerHTML = '';
-    return;
-  }
-  box.classList.remove('hidden');
-  box.innerHTML = `<button class="trackmix-head" aria-label="Show or hide the tracks"><span class="trackchev">▸</span> <span class="trackmix-title">Tracks</span> <span class="tracksum"></span></button>`;
-  box.querySelector('.trackmix-head').onclick = () => {
-    tracksOpen = !tracksOpen;
-    try { localStorage.setItem('tracksOpen', tracksOpen ? '1' : '0'); } catch {}
-    syncTrackHead();
-  };
-  state.tracks.forEach((_, i) => box.appendChild(trackRow(i)));
+  // (one track: the device's volume does)
+  $('#trackRows')?.replaceChildren(...(state.tracks.length > 1 ? state.tracks.map((_, i) => trackRow(i)) : []));
   syncTrackHead();
 }
 
@@ -1360,6 +1343,7 @@ function updateLoopReadout() {
   t.classList.toggle('on', state.loopOn); // icon-only; the highlight shows on/off
   wave.setState({ loop: state.draftLoop });
   refreshScoreMarks();
+  grader.sync();
 }
 // Loop on: with enough markers, loop the marker span at the playhead
 // (re-anchored each time, so it follows the playhead); otherwise the whole song.
@@ -1434,12 +1418,13 @@ function toggleSelectAllMarkers(checked) {
   state.selectedMarkers = new Set(checked ? state.markers : []);
   renderMarkers();
 }
+// The list of markers, in a panel on top of the page.
 function toggleMarkersPanel(force) {
   state.markersExpanded = force != null ? force : !state.markersExpanded;
   $('#markersPanel').classList.toggle('hidden', !state.markersExpanded);
-  const chev = $('#markersChev');
-  if (chev) chev.style.transform = state.markersExpanded ? 'rotate(90deg)' : 'none';
+  $('#markersBackdrop').classList.toggle('open', state.markersExpanded);
   renderMarkers();
+  $(state.markersExpanded ? '#markersClose' : '#markersOpen').focus({ preventScroll: true });
 }
 function updateMarkerSelectionUI() {
   // keep the selection set limited to markers that still exist
@@ -1461,8 +1446,8 @@ function persistMarkers() {
 function renderMarkers() {
   const fb = $('#zoomMarkers');
   if (fb) fb.disabled = state.markers.length < 2;
-  const label = $('#markersToggleLabel');
-  if (label) label.textContent = `${state.markersExpanded ? 'Hide' : 'Show'} markers (${state.markers.length})`;
+  const count = $('#markersCount');
+  if (count) count.textContent = String(state.markers.length);
   const box = $('#markerlist');
   if (!box) return;
   if (!state.markers.length) {
@@ -2662,10 +2647,12 @@ function wireShell() {
     if (document.visibilityState !== 'visible') { grader.interrupt('the app went to the background'); cancelCountIn(); }
     applyEngineParams();
   });
-  $('#countIn').checked = countInOn;
-  $('#countIn').onchange = (e) => {
-    countInOn = e.target.checked;
-    localStorage.setItem('countIn', countInOn ? '1' : '0');
+  const showCountIn = () => { $('#countIn').classList.toggle('on', countInOn); $('#countIn').setAttribute('aria-pressed', String(countInOn)); };
+  showCountIn();
+  $('#countIn').onclick = () => {
+    countInOn = !countInOn;
+    localStorage.setItem('countInOn', countInOn ? '1' : '0');
+    showCountIn();
     if (!countInOn) cancelCountIn();
     applyEngineParams();
   };
@@ -2728,7 +2715,8 @@ function wireShell() {
   $('#prevMarker').onclick = () => markerNav(-1);
   $('#nextMarker').onclick = () => markerNav(1);
   $('#deleteCurrentMarker').onclick = () => deleteCurrentMarker();
-  $('#markersToggle').onclick = () => toggleMarkersPanel();
+  $('#markersOpen').onclick = () => toggleMarkersPanel(true);
+  $('#markersClose').onclick = $('#markersBackdrop').onclick = () => toggleMarkersPanel(false);
   $('#markerSelectAll').onchange = (e) => toggleSelectAllMarkers(e.target.checked);
   $('#deleteSelectedMarkers').onclick = () => deleteSelectedMarkers();
 
@@ -2753,12 +2741,19 @@ function wireShell() {
   wireSegField('pitch', () => state.pitch, setPitch, syncPitchLine);
   $('#pitchReset').onclick = () => setPitch(0);
 
+  $('#trackMix .trackmix-head').onclick = () => {
+    tracksOpen = !tracksOpen;
+    try { localStorage.setItem('tracksOpen', tracksOpen ? '1' : '0'); } catch {}
+    syncTrackHead();
+  };
   initEqUI();
   grader.init();
+  syncTrackHead();
 
 
   window.addEventListener('keydown', (e) => {
     if (state.libraryOpen) { if (e.key === 'Escape') closeLibrary(); return; } // no player shortcuts behind the drawer
+    if (state.markersExpanded && e.key === 'Escape') { toggleMarkersPanel(false); return; }
     if (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT') return;
     if (e.code === 'Space') { e.preventDefault(); togglePlay(); }
     else if (e.code === 'ArrowLeft') nudge(e.shiftKey ? -1 : -5);

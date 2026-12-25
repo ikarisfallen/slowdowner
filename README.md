@@ -23,10 +23,11 @@ Slowdowner or Music Speed Changer.
   `drive.file` scope (app only touches its own folder). See "Cloud sync" below.
 - Keyboard: `Space` play/pause · `←`/`→` nudge (hold `Shift` = fine) · `A`/`B` loop points · `L` loop
 - Android lock-screen / Bluetooth transport controls (MediaSession)
-- **Grade my playing**: record yourself over the loop (any speed), and see how early
-  or late each note is against the bass stem, under the sheet music. Needs synced sheet music and a separate bass
-  track. Then play your take back on top of the recording, with volumes for the take
-  and each stem. Runs on the device (`src/gradeui.js`, `src/grade/`).
+- **Record a take**: record yourself over the loop (any speed). Each note gets a mark
+  under the sheet music: on time, ms late (+) or early (−) against the bass stem, `?`
+  couldn't tell, `✕` not heard. Needs synced sheet music and a separate bass track.
+  The take then plays along with the song, with its own volume in Tracks. Runs on the
+  device (`src/gradeui.js`, `src/grade/`).
 
 ## Sound engine
 

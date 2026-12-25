@@ -1,7 +1,8 @@
-// "Grade my playing": record yourself over the loop (or from the playhead when
-// the loop is off), then see how each note's timing compares.
+// Takes: record yourself over the loop (or from the playhead when the loop is
+// off). Each note then gets a mark under the sheet music for its timing, and the
+// take plays along whenever the song does, until the next one replaces it.
 // Recording lives in grade/recorder.js, the comparison in grade/grade.js (run
-// in a worker); this file is the panel and the bookkeeping between them.
+// in a worker); this file is the controls and the bookkeeping between them.
 import { openMic, startRecording, measureDelay } from './grade/recorder.js';
 import { scoreNotes } from './score.js';
 
@@ -10,28 +11,25 @@ export const IN_TIME = 30; // ms, at full speed
 // of one: the allowance widens with them, up to 60 ms (about where two notes
 // stop sounding together).
 export const inTime = (speed) => Math.round(Math.min(60, Math.max(IN_TIME, IN_TIME / (speed || 1))));
-// In a word: how a percentage reads.
-const verdict = (p) => (p >= 85 ? 'Locked in' : p >= 65 ? 'Solid' : p >= 40 ? 'Getting there' : 'Loose');
 const MAX_TAKE = 300; // s
 const median = (a) => { const s = a.slice().sort((x, y) => x - y); return s.length ? s[s.length >> 1] : null; };
-const pct = (a, ok) => Math.round((100 * a.filter(ok).length) / a.length);
 
 // app: { state, getScoreView, startPlayback(from), stopPlayback(), graphPosition(), outputDelay(), toast,
-//   ensureRunning(), matchSettings({ speed, pitch, loop }), playFrom(pos) → audio-clock start, trackRow(i), row(opts) }
+//   fmt(s), countingIn(), ensureRunning(), moveTo(pos), restartAt(pos), mixChanged(), row(opts) }
 export function createGrader(app) {
   const { state } = app;
   const $ = (s) => document.querySelector(s);
-  let mode = 'idle'; // idle | opening | recording | grading | measuring | listening
+  let mode = 'idle'; // idle | opening | recording | grading | measuring
   let take = null; // while recording: { mic, rec, segments, key, from, offCount, okAt }
-  let result = null; // { notes (with m, q), passes: [{ k, notes, partial }], tuning, … }
-  let shown = 'all'; // the pass on show
-  let message = '';
-  let open = localStorage.getItem('gradeOpen') === '1';
+  let result = null; // { notes (with m, q; the time round on show), inTime, leak }
+  let message = '', delayMessage = '', need = ''; // (need: the message is about what's missing)
   let gen = 0; // (a new song makes work in progress void)
   const tunings = new Map(); // song id → semitones
-  let heardTake = null; // the graded take's sound: { audio, rate, level, loop, from, speed, pitch, starts, ends }
-  let player = null; // while listening back: { src, gain, ctx, at, pos, first, span, offCount }
+  let heardTake = null; // the graded take: { buffer, span (s), level, loop, from, speed, pitch, key }
+  let player = null; // while it plays: { src, gain, ctx, at, pos }
+  let okAt = 0, offCount = 0; // (when it was last seen in step with the song)
   const mix = { volume: Number(localStorage.getItem('takeVolume') ?? 1), muted: false }; // how loud your take plays
+  let takeRow = null;
 
   // ---- the device's delay, per input ----
   const delays = () => { try { return JSON.parse(localStorage.getItem('gradeDelays')) || {}; } catch { return {}; } };
@@ -43,14 +41,20 @@ export function createGrader(app) {
     return { delay: out + (mic.latency || 0.01), known: false };
   }
 
+  // the input in use: the one picked, else the last one opened
+  const micId = () => {
+    const d = delays(), last = localStorage.getItem('gradeMic') || localStorage.getItem('gradeLastMic');
+    return last && d[last] ? last : last || Object.keys(d).pop() || 'default';
+  };
+
   // ---- what's needed ----
   const bassIndex = () => {
     const i = state.tracks.findIndex((t) => t.stem === 'bass');
     return i >= 0 ? i : state.tracks.length === 1 ? 0 : -1;
   };
   function missing() {
-    if (!state.score) return 'Add the bass line’s sheet music (below) to grade your playing against it.';
-    if (!state.score.map) return 'Line the sheet music up with the recording first (Sync, under the music).';
+    if (!state.score) return 'Add the bass line’s sheet music first (Sheet music, below).';
+    if (!state.score.map) return 'Line the sheet music up with the recording first (Sync, above the music).';
     if (bassIndex() < 0) return 'This song has no separate bass track to compare your timing with.';
     return '';
   }
@@ -68,6 +72,7 @@ export function createGrader(app) {
 
   async function openInput() {
     const mic = await openMic(localStorage.getItem('gradeMic') || '');
+    localStorage.setItem('gradeLastMic', mic.deviceId || 'default');
     listInputs(mic.deviceId);
     return mic;
   }
@@ -77,8 +82,8 @@ export function createGrader(app) {
   async function record() {
     if (mode === 'recording') { app.stopPlayback(); return; }
     if (mode !== 'idle') return;
-    const need = missing();
-    if (need) { app.toast(need); return; }
+    need = missing();
+    if (need) { setMode('idle', need); return; }
     const loop = state.loopOn && state.draftLoop ? { ...state.draftLoop } : null;
     const from = loop ? loop.start : state.engine.getPosition();
     if (!songNotes().some((n) => n.t >= from - 0.05 && n.t < (loop ? loop.end : Infinity))) {
@@ -87,7 +92,7 @@ export function createGrader(app) {
     }
     const mine = gen;
     app.stopPlayback();
-    clearResult();
+    clearTake();
     setMode('opening', 'Opening the microphone…');
     let mic = null;
     try {
@@ -96,7 +101,7 @@ export function createGrader(app) {
       const rec = await startRecording(state.audioCtx, mic, tap, state.limiter);
       if (mine !== gen) { mic.close(); rec.stop().catch(() => {}); return; }
       take = { mic, rec, loop, from, segments: [], key: settingsKey(), offCount: 0, okAt: 0, speed: state.speed, pitch: state.pitch, ctx: state.audioCtx };
-      setMode('recording', loop ? 'Recording: play along as many times round as you like, then stop.' : 'Recording: play along, then stop.');
+      setMode('recording', loop ? 'Recording: play along as many times round as you like, then press pause.' : 'Recording: play along, then press pause.');
       await app.startPlayback(from);
     } catch (e) {
       console.error('Recording failed:', e);
@@ -109,15 +114,17 @@ export function createGrader(app) {
   // Told by the player: playback started (audio-clock time, song time) / paused.
   function started(at, pos) {
     if (take) take.segments.push({ at, pos, end: null });
+    else startTake(at, pos);
   }
   function paused(at) {
+    dropPlayer();
     const s = take?.segments[take.segments.length - 1];
     if (s && s.end == null) s.end = at;
   }
-  // Every frame: a changed speed, pitch or loop, or a jump, ends the take there.
+  // Every frame. While recording: a changed speed, pitch or loop, or a jump, ends
+  // the take there.
   function check() {
-    if (mode === 'listening') { checkListening(); return; }
-    if (mode !== 'recording' || !take) return;
+    if (mode !== 'recording' || !take) { follow(); return; }
     const seg = take.segments[take.segments.length - 1], now = take.ctx.currentTime;
     if (take.key !== settingsKey()) { interrupt('the speed, pitch or loop changed'); return; }
     if (!seg || seg.end != null || now < seg.at + 0.3) return;
@@ -143,10 +150,9 @@ export function createGrader(app) {
 
   // Playback stopped: that's the take.
   async function finish() {
-    if (mode === 'listening') { stopListening(); return; }
     if (mode !== 'recording' || !take) return;
     const t = take, mine = gen;
-    setMode('grading', 'Listening back…');
+    setMode('grading', 'Checking your timing…');
     await new Promise((r) => setTimeout(r, 600)); // (the last note is still on its way in)
     take = null;
     let audio;
@@ -171,9 +177,12 @@ export function createGrader(app) {
       if (mine !== gen) return;
       if (error) throw new Error(error);
       tunings.set(state.song.id, r.tuning / 100);
-      heardTake = { audio: sound, rate: audio.rate, level: input.level, loop: t.loop, from: t.from, speed: t.speed, pitch: t.pitch, starts: r.starts, end: Math.max(...segments.map((s) => s.end)) };
-      setMode('idle', '');
-      showResult(r, input.byId);
+      if (!r.passes) throw new Error('none of the notes could be matched');
+      setMode('idle', input.stale ? `Your measured delay (${input.stale} ms) wasn’t used: the sound now goes to another output. Measure it again (in Tracks) to see early and late properly.` : '');
+      const k = showResult(r, input.byId, t.speed);
+      heardTake = { ...cutPass(sound, audio.rate, t, r.starts[k], Math.max(...segments.map((s) => s.end))), level: input.level, loop: t.loop, from: t.from, speed: t.speed, pitch: t.pitch, key: t.key };
+      if (!state.playing) app.moveTo(t.from); // (ready to hear it)
+      sync();
     } catch (e) {
       console.error('Grading failed:', e);
       if (mine === gen) setMode('idle', `Couldn’t grade that take: ${e.message}`);
@@ -213,7 +222,8 @@ export function createGrader(app) {
       data.tuningPieces = [0.1, 0.25, 0.4, 0.55, 0.7, 0.85].map((f) => mono(from, f * dur, f * dur + 10));
       transfer.push(...data.tuningPieces.map((x) => x.buffer));
     }
-    return { data, transfer, byId, level };
+    const old = delays()[t.mic.deviceId || 'default'];
+    return { data, transfer, byId, level, stale: old && !known ? Math.round(old.delay * 1000) : 0 };
   }
   function runWorker(data, transfer) {
     return new Promise((resolve, reject) => {
@@ -224,62 +234,38 @@ export function createGrader(app) {
     });
   }
 
-  // ---- listening back ----
-  // Your take on top of the recording: the time round that's on show, over and
-  // over (All: each in turn). The passes are cut out of the take and laid end to
-  // end, so they repeat in step with the player's own loop.
-  function takeBuffer(ctx) {
-    const T = heardTake, which = shown === 'all' ? result.passes.map((p) => p.k) : [shown];
-    const span = T.loop ? (T.loop.end - T.loop.start) / T.speed : T.end - T.starts[0] + 0.5;
-    const n = Math.round(span * which.length * T.rate), buf = ctx.createBuffer(1, n, T.rate), out = buf.getChannelData(0), fade = Math.round(0.005 * T.rate);
-    which.forEach((k, i) => {
-      const a = Math.round(T.starts[k] * T.rate), o = Math.round(i * span * T.rate), end = Math.round((i + 1) * span * T.rate);
-      // (nothing recorded past where you stopped)
-      const len = Math.min(end - o, n - o, T.audio.length - a);
-      for (let j = Math.max(0, -a); j < len; j++) out[o + j] = T.audio[a + j] * Math.min(1, j / fade, (len - j) / fade);
-    });
-    return { buf, span, count: which.length };
+  // ---- playing it back ----
+  // The take goes along with the song: each time the player starts (play, after
+  // a count-in, a jump) it starts from the same spot at the same moment, as long
+  // as the speed, pitch and loop are the ones it was recorded with.
+  function cutPass(audio, rate, t, start, end) { // the time round that's on show
+    const span = t.loop ? (t.loop.end - t.loop.start) / t.speed : end - start + 0.5;
+    const buffer = new AudioBuffer({ length: Math.round(span * rate), sampleRate: rate }), out = buffer.getChannelData(0);
+    const a = Math.round(start * rate), fade = Math.round(0.005 * rate), len = Math.min(out.length, audio.length - a);
+    for (let j = Math.max(0, -a); j < len; j++) out[j] = audio[a + j] * Math.min(1, j / fade, (len - j) / fade);
+    return { buffer, span };
   }
+  const fits = () => !!heardTake && heardTake.key === settingsKey();
   const takeGain = () => (mix.muted ? 0 : mix.volume * (heardTake?.level ?? 1));
+  const takeStart = () => (heardTake.loop ? heardTake.loop.start : heardTake.from);
+  const takeEnd = () => (heardTake.loop ? heardTake.loop.end : heardTake.from + heardTake.span * heardTake.speed);
 
-  async function listen() {
-    if (mode !== 'idle' || !heardTake || !result) return;
-    const mine = gen;
-    app.stopPlayback();
-    mode = 'listening'; // (first: the loop's count-in stays off while listening)
-    try {
-      const ctx = await app.ensureRunning();
-      if (mine !== gen || mode !== 'listening') return;
-      if (!state.engine) throw new Error('the audio isn’t ready');
-      app.matchSettings(heardTake);
-      playTake(null, 0);
-      sync();
-    } catch (e) {
-      console.error('Playing the take failed:', e);
-      app.stopPlayback();
-      stopListening();
-      if (mine === gen) setMode('idle', `Couldn’t play your take: ${e.message}`);
-    }
-  }
-  // Start (or start over) the song and the take together, from song time `from`
-  // (null: the beginning) in the turn'th time round.
-  function playTake(from, turn) {
+  function startTake(at, pos) {
     dropPlayer();
-    const T = heardTake, ctx = state.audioCtx;
-    const { buf, span, count } = takeBuffer(ctx), start = T.loop ? T.loop.start : T.from;
-    const inside = from != null && from >= start && from < start + span * T.speed - 0.05;
-    const pos = inside ? from : start, into = (turn % count) * span + (pos - start) / T.speed;
+    const ctx = state.audioCtx;
+    okAt = at; offCount = 0;
+    if (!ctx || !fits() || pos >= takeEnd() - 0.05) return;
+    const lead = (takeStart() - pos) / heardTake.speed; // (an intro before the loop)
     const src = ctx.createBufferSource(), gain = ctx.createGain();
-    src.buffer = buf;
-    if (T.loop) { src.loop = true; src.loopStart = 0; src.loopEnd = span * count; }
+    src.buffer = heardTake.buffer;
+    src.loop = !!heardTake.loop;
     gain.gain.value = takeGain();
     src.connect(gain);
     gain.connect(state.gain); // (after the EQ: that's for the song)
-    const at = app.playFrom(pos);
-    src.start(at, into);
-    player = { src, gain, ctx, at, pos, into, span, count, key: settingsKey(), offCount: 0 };
-    const me = player;
-    src.onended = () => { if (player === me && !T.loop) app.stopPlayback(); };
+    src.start(at + Math.max(0, lead), Math.max(0, -lead));
+    const me = { src, gain, ctx, at, pos };
+    player = me;
+    src.onended = () => { if (player === me) dropPlayer(); };
   }
   function dropPlayer() {
     const p = player;
@@ -288,60 +274,53 @@ export function createGrader(app) {
     try { p.src.stop(); } catch {}
     try { p.src.disconnect(); p.gain.disconnect(); } catch {}
   }
-  function stopListening() {
-    dropPlayer();
-    if (mode !== 'listening') return;
-    mode = 'idle';
-    app.settingsBack();
-    sync();
-  }
-  // Changed speed, pitch or loop: stop. A jump: carry on from there, in step.
-  function checkListening() {
-    const p = player, T = heardTake;
-    if (!p) return;
-    if (p.ctx !== state.audioCtx) { stopListening(); return; }
-    if (p.key !== settingsKey()) { app.toast('Stopped: your take only fits its own speed, pitch and loop'); app.stopPlayback(); return; }
-    const t = p.ctx.currentTime - p.at;
-    if (t < 0.3) return;
-    const start = T.loop ? T.loop.start : T.from, len = p.span * T.speed, now = app.graphPosition();
-    let off = Math.abs(now - (start + ((p.pos - start + t * T.speed) % len)));
-    if (T.loop) off = Math.min(off, Math.abs(len - off));
-    if (off < 0.15) { p.offCount = 0; p.okAt = t; return; }
-    if (++p.offCount > 1 && t - (p.okAt ?? 0) > 0.1) playTake(now, Math.floor((p.into + t) / p.span));
-  }
-  function listenButton() {
-    if (mode !== 'listening') { listen(); return; }
-    app.stopPlayback();
-    stopListening(); // (if playback had already died)
+  // Every frame: after a jump, or back on the take's own settings, start the two
+  // together again. (Out of place for a moment is only a late position report.)
+  function follow() {
+    if (player && (player.ctx !== state.audioCtx || !fits())) dropPlayer();
+    if (!state.playing || !fits() || app.countingIn()) return;
+    const now = app.graphPosition(), clock = state.audioCtx.currentTime, start = takeStart(), end = takeEnd();
+    let off = 0;
+    if (player) {
+      const t = clock - player.at;
+      if (t < 0.3) return;
+      let want = player.pos + t * heardTake.speed;
+      if (heardTake.loop && want > end) want = start + ((want - start) % (end - start));
+      off = Math.abs(now - want);
+      if (heardTake.loop) off = Math.min(off, Math.abs(end - start - off));
+    } else if (now > start + 0.05 && now < end - 0.2) off = Infinity;
+    if (off < 0.15) { okAt = clock; offCount = 0; return; }
+    if (++offCount > 1 && clock - okAt > 0.1) app.restartAt(Math.max(0, now));
   }
 
   // ---- measuring the delay ----
   async function measure() {
     if (mode !== 'idle') return;
-    const mine = gen;
     app.stopPlayback();
-    setMode('measuring', 'Listening for the clicks… hold a headphone right against the mic, or play them on the speaker.');
-    let mic = null, text;
+    mode = 'measuring';
+    delayMessage = 'Listening for the clicks… hold a headphone right against the mic or pickup, or play them on the speaker.';
+    sync();
+    let mic = null;
     try {
       const ctx = await app.ensureRunning();
       mic = await openInput();
       const d = await measureDelay(ctx, mic, state.limiter);
-      if (d == null) text = 'Couldn’t hear the clicks clearly. Turn the volume up, hold the headphone closer to the mic and try again.';
+      if (d == null) delayMessage = 'Couldn’t hear the clicks clearly, so nothing was changed. Turn the volume up, hold the headphone closer and try again.';
       else {
         localStorage.setItem('gradeDelays', JSON.stringify({ ...delays(), [mic.deviceId || 'default']: { delay: d, out: app.outputDelay() } }));
-        text = `Delay measured: ${Math.round(d * 1000)} ms. Takes now show whether you’re early or late overall.`;
+        delayMessage = '';
+        app.toast(`Delay measured: ${Math.round(d * 1000)} ms`);
       }
     } catch (e) {
       console.error('Measuring the delay failed:', e);
-      text = micError(e);
+      delayMessage = micError(e);
     }
     mic?.close();
     mode = 'idle';
-    if (mine === gen) message = text;
     sync();
   }
 
-  // ---- the panel ----
+  // ---- the controls ----
   function setMode(m, text) {
     mode = m;
     message = text;
@@ -355,125 +334,87 @@ export function createGrader(app) {
     sel.classList.toggle('hidden', list.length < 2);
   }
   function sync() {
-    const box = $('#gradeBox');
-    if (!box) return;
-    box.classList.toggle('hidden', !state.song);
-    box.classList.toggle('closed', !open);
-    $('#gradeChev').textContent = open ? '▾' : '▸';
-    const need = missing(), b = $('#gradeRec'), rec = mode === 'recording';
-    b.textContent = rec ? '■ Stop and grade' : '● Record a take';
+    const b = $('#gradeRec');
+    if (!b || !takeRow) return;
+    if (need && need !== missing()) { if (message === need) message = ''; need = ''; } // (seen to)
+    const rec = mode === 'recording', d = delays()[micId()];
     b.classList.toggle('on', rec);
-    b.disabled = !rec && (mode !== 'idle' || !!need);
-    $('#gradeDelay').disabled = $('#gradeMic').disabled = mode !== 'idle';
-    $('#gradeMsg').textContent = message || (mode === 'idle' && !result ? need : '');
+    b.classList.toggle('cant', !rec && !!missing()); // (pressing it says what's missing)
+    b.disabled = !rec && mode !== 'idle';
+    b.setAttribute('aria-label', rec ? 'Stop recording' : 'Record a take');
+    $('#gradeMsg').textContent = message;
     $('#gradeMsg').classList.toggle('busy', mode !== 'idle');
-    $('#gradeHint').classList.toggle('hidden', !!result || mode !== 'idle');
-    drawResult();
+    $('#gradeWarn').classList.toggle('hidden', !result?.leak);
+    $('#delayNow').textContent = d ? `${Math.round(d.delay * 1000)} ms` : 'not measured';
+    $('#delayMsg').textContent = delayMessage;
+    $('#delayMsg').classList.toggle('busy', mode === 'measuring');
+    $('#gradeDelay').disabled = $('#gradeMic').disabled = mode !== 'idle';
+    const T = heardTake;
+    takeRow.classList.toggle('notake', !fits());
+    takeRow.querySelector('.takedel').disabled = !T;
+    takeRow.querySelector('.takenote').textContent = !T ? 'No take recorded yet' : fits() ? ''
+      : `Recorded at ${Math.round(T.speed * 100)}% speed${T.pitch ? `, pitch ${T.pitch > 0 ? '+' : ''}${T.pitch}` : ''}, ${T.loop ? `loop ${app.fmt(T.loop.start)}–${app.fmt(T.loop.end)}` : 'loop off'}. Set that again to hear it.`;
+    app.mixChanged();
   }
 
   // ---- the result ----
-  function showResult(r, byId) {
-    const notes = r.notes.map((n) => ({ ...byId.get(n.id), ...n }));
-    const passes = [];
-    for (let k = 0; k < r.passes; k++) passes.push({ k, notes: notes.filter((n) => n.pass === k) });
-    const full = Math.max(0, ...passes.map((p) => p.notes.length));
-    for (const p of passes) p.partial = p.notes.length < 0.9 * full;
-    result = { ...r, notes, passes: passes.filter((p) => p.notes.length), inTime: inTime(heardTake?.speed) };
-    // show the last complete time round
-    shown = (result.passes.filter((p) => !p.partial).pop() || result.passes[0])?.k ?? 'all';
-    sync();
+  // Marks the last complete time round; returns which one that is.
+  function showResult(r, byId, speed) {
+    const rounds = [];
+    for (let k = 0; k < r.passes; k++) rounds.push(r.notes.filter((n) => n.pass === k));
+    const full = Math.max(...rounds.map((p) => p.length));
+    let k = rounds.length - 1;
+    while (k > 0 && rounds[k].length < 0.9 * full) k--;
+    result = { notes: rounds[k].map((n) => ({ ...byId.get(n.id), ...n })), inTime: inTime(speed), leak: r.leak };
     drawOnScore();
+    return k;
   }
-  function clearResult() {
-    if (!result) return;
-    if (mode === 'listening') { app.stopPlayback(); stopListening(); }
+  function clearTake() {
+    dropPlayer();
     result = heardTake = null;
+    message = '';
     app.getScoreView()?.setGrades(null);
     sync();
   }
-  const shownNotes = () => (shown === 'all' ? result.notes : result.passes.find((p) => p.k === shown)?.notes || []);
 
-  function summary(notes) {
-    const dts = notes.filter((n) => n.dt != null).map((n) => n.dt);
-    const count = (s) => notes.filter((n) => n.status === s).length;
-    return {
-      n: notes.length, missed: count('missed'), dts,
-      time: dts.length ? pct(dts, (d) => Math.abs(d) <= result.inTime) : null,
-    };
-  }
-  function drawResult() {
-    const box = $('#gradeResult');
-    box.classList.toggle('hidden', !result);
-    if (!result) { box.innerHTML = ''; return; }
-    const s = summary(shownNotes()), row = (name, big, text) => `<div class="graderow"><span class="muted">${name}</span><b>${big}</b><span>${text}</span></div>`;
-    const avgT = median(s.dts), lines = [];
-    if (s.time != null) {
-      const lean = !result.delayKnown ? 'compared with your own average'
-        : Math.abs(avgT) < 5 ? 'right on the recording’s time overall' : `${Math.round(Math.abs(avgT))} ms ${avgT > 0 ? 'late' : 'early'} overall`;
-      lines.push(row('Timing', `${s.time}%`, `<b class="verdict">${verdict(s.time)}</b> · within ${result.inTime} ms · ${lean} · ${s.dts.length} of ${s.n} notes timed`));
-    } else lines.push(row('Timing', '–', 'no note starts were clear enough'));
-    lines.push(row('Notes', `${s.n - s.missed}/${s.n}`, s.missed ? `${s.missed} not heard` : 'all heard'));
-    if (s.missed > 0.5 * s.n) lines.push(`<div class="gradenote">More than half the notes weren’t heard. The input may be too quiet${result.leak ? ', or drowned out by the song' : ''}.</div>`);
-    if (result.match != null && result.match < 0.3) lines.push('<div class="gradenote">The playback was hard to line up here, so timing may be off by a few hundredths of a second.</div>');
-    if (!result.delayKnown) lines.push('<div class="gradenote">Early or late overall isn’t known until you measure the delay.</div>');
-    const chip = (v, label) => `<button class="chip${shown === v ? ' on' : ''}" data-pass="${v}">${label}</button>`;
-    const chips = result.passes.length > 1
-      ? `<div class="gradepasses"><span class="muted">Timing, each time round</span>${result.passes.map((p) => { const q = summary(p.notes); return chip(p.k, `${p.k + 1}${p.partial ? ' (part)' : ''}: ${q.time ?? '–'}%`); }).join('')}${chip('all', 'All')}</div>` : '';
-    const on = mode === 'listening';
-    const play = `<div class="gradeplay"><button class="btn${on ? ' on' : ''}" id="gradePlay" title="Hear your take together with the recording">${on ? '■ Stop' : '▶ Play my take with the recording'}</button><div id="gradeMix"></div></div>`;
-    const warn = result.leak ? `<div class="gradewarn"><b>The song was recorded along with your bass.</b> These grades may be too good: some of what was heard is the recording. If you use an amp over USB, turn the phone’s Bluetooth off and play the song through the USB device. On speakers, use headphones. Then record again.</div>` : '';
-    box.innerHTML = `${warn}${chips}${play}${lines.join('')}
-      <div class="gradelegend muted">Under the music: how many ms late (+) or early (−). <i class="g-good">●</i> on time, <i class="g-unsure">?</i> couldn’t tell, <i class="g-bad">✕</i> not heard.</div>
-      <button class="btn ghost" id="gradeClear">Clear the grades</button>`;
-    box.querySelectorAll('[data-pass]').forEach((b) => (b.onclick = () => {
-      shown = b.dataset.pass === 'all' ? 'all' : Number(b.dataset.pass);
-      drawResult();
-      drawOnScore();
-      if (mode === 'listening') playTake(null, 0);
-    }));
-    $('#gradePlay').onclick = listenButton;
-    $('#gradePlay').disabled = mode !== 'idle' && !on;
-    const setGain = () => { if (player) player.gain.gain.value = takeGain(); };
-    $('#gradeMix').append(
-      app.row({
-        name: 'My take', get: () => mix,
-        setVolume: (v) => { mix.volume = v; mix.muted = false; localStorage.setItem('takeVolume', String(v)); setGain(); },
-        setMuted: (m) => { mix.muted = m; setGain(); },
-      }),
-      ...state.tracks.map((_, i) => app.trackRow(i)),
-    );
-    $('#gradeClear').onclick = clearResult;
-  }
-
-  // The tags under each note (for "All": the note's middle value over the passes).
+  // The mark under each note: on time, ms late (+) or early (−), couldn't tell, not heard.
   function drawOnScore() {
     const view = app.getScoreView();
     if (!result || !view?.ready) return;
-    const by = new Map();
-    for (const n of shownNotes()) by.set(n.id, [...(by.get(n.id) || []), n]);
-    const tags = [];
-    for (const list of by.values()) {
-      const { m, mq } = list[0], dt = median(list.filter((n) => n.dt != null).map((n) => n.dt));
-      const most = (s) => list.filter((n) => n.status === s).length > list.length / 2;
-      if (most('missed')) { tags.push({ m, q: mq, rows: [{ text: '✕', cls: 'g-bad' }] }); continue; }
-      const time = dt == null ? { text: '?', cls: 'g-unsure' } : Math.abs(dt) <= result.inTime ? { text: '●', cls: 'g-good' } : { text: `${dt > 0 ? '+' : '−'}${Math.round(Math.abs(dt))}`, cls: 'g-off' };
-      tags.push({ m, q: mq, rows: [time] });
-    }
-    view.setGrades(tags);
+    view.setGrades(result.notes.map(({ m, mq, dt, status }) => ({
+      m, q: mq,
+      rows: [status === 'missed' ? { text: '✕', cls: 'g-bad' } : dt == null ? { text: '?', cls: 'g-unsure' }
+        : Math.abs(dt) <= result.inTime ? { text: '●', cls: 'g-good' } : { text: `${dt > 0 ? '+' : '−'}${Math.round(Math.abs(dt))}`, cls: 'g-off' }],
+    })));
   }
 
   function init() {
-    $('#gradeHead').onclick = () => { open = !open; localStorage.setItem('gradeOpen', open ? '1' : '0'); sync(); };
+    const setGain = () => { if (player) player.gain.gain.value = takeGain(); app.mixChanged(); };
+    takeRow = app.row({
+      name: 'My take', get: () => mix,
+      setVolume: (v) => { mix.volume = v; mix.muted = false; localStorage.setItem('takeVolume', String(v)); setGain(); },
+      setMuted: (m) => { mix.muted = m; setGain(); },
+    });
+    const del = document.createElement('button'), note = document.createElement('div');
+    del.className = 'iconbtn takedel';
+    del.title = 'Delete the take and its marks';
+    del.textContent = '✕';
+    del.onclick = clearTake;
+    note.className = 'takenote muted';
+    takeRow.querySelector('.trackrow').append(del);
+    takeRow.append(note);
+    $('#takeRow').append(takeRow);
     $('#gradeRec').onclick = record;
     $('#gradeDelay').onclick = measure;
-    $('#gradeMic').onchange = (e) => localStorage.setItem('gradeMic', e.target.value);
+    $('#gradeMic').onchange = (e) => { localStorage.setItem('gradeMic', e.target.value); delayMessage = ''; sync(); };
+    if (navigator.mediaDevices?.enumerateDevices) listInputs(micId()).catch(() => {});
     sync();
   }
   // Another song (or its sheet music changed): drop everything.
   function reset() {
     gen++;
     if (take) { take.rec.stop().catch(() => {}); take.mic.close(); take = null; }
-    stopListening();
+    dropPlayer();
     heardTake = null;
     if (mode !== 'measuring') mode = 'idle';
     message = '';
@@ -481,5 +422,5 @@ export function createGrader(app) {
     app.getScoreView()?.setGrades(null);
     sync();
   }
-  return { init, sync, reset, check, started, paused, finish, interrupt, get recording() { return mode === 'recording'; }, get listening() { return mode === 'listening'; }, get result() { return result; } };
+  return { init, sync, reset, check, started, paused, finish, interrupt, mix, get hasTake() { return !!heardTake; } };
 }

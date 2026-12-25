@@ -153,7 +153,6 @@ input[type="range"] { width: 100%; height: 34px; accent-color: var(--accent); }
 .disclosure { background: transparent; border: none; color: var(--muted); font: inherit; font-size: 13px;
   padding: 4px 2px; cursor: pointer; display: flex; align-items: center; gap: 6px; }
 .disclosure:hover { color: var(--text); }
-.disclosure #markersChev { display: inline-block; transition: transform .15s; }
 .markerhead { display: flex; align-items: center; justify-content: space-between; padding: 2px 10px 8px; }
 .checkall { display: flex; align-items: center; gap: 8px; cursor: pointer; }
 .checkall input { width: 18px; height: 18px; accent-color: var(--accent); cursor: pointer; }
@@ -167,7 +166,7 @@ input[type="range"] { width: 100%; height: 34px; accent-color: var(--accent); }
 .tracksum { font-size: 13px; color: var(--text); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .trackmix.closed { padding-top: 4px; padding-bottom: 4px; }
 .trackmix.closed .trackmix-head { margin-bottom: 0; align-items: center; }
-.trackmix.closed .trackgroup { display: none; }
+.trackmix.closed .trackbody { display: none; }
 .trackrow { display: flex; align-items: center; gap: 10px; padding: 4px 0; }
 .trackrow .mutebtn { min-height: 38px; min-width: 42px; padding: 6px 8px; justify-content: center; font-size: 16px; }
 .trackrow .tname { min-width: 72px; flex: 0 0 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -272,6 +271,10 @@ kbd { background: var(--panel-2); border: 1px solid var(--line); border-bottom-w
 .drawer .songlist { flex: 1; min-height: 0; overflow-y: auto; margin-top: 0; padding-right: 2px; }
 .song .star { min-width: 36px; padding: 6px; font-size: 18px; line-height: 1; }
 .song .star.on { color: #ffc94d; }
+/* A panel on top of the page (the markers) */
+.popup { position: fixed; z-index: 41; left: 50%; top: 50%; transform: translate(-50%, -50%); width: min(460px, calc(100vw - 28px)); max-height: 80vh; max-height: 80dvh;
+  display: flex; flex-direction: column; padding: 12px 14px 14px; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: 0 16px 50px rgba(0, 0, 0, 0.5); }
+.popup .savedloops { flex: 1; min-height: 0; overflow-y: auto; margin-top: 0; }
 @media (prefers-reduced-motion: reduce) { .drawer, .drawer-backdrop { transition: none; } }
 
 
@@ -296,12 +299,17 @@ kbd { background: var(--panel-2); border: 1px solid var(--line); border-bottom-w
 .song .iconbtn[title="Delete"] { min-width: 38px; padding: 8px 4px; }
 .song .songtag { border-color: #3a4150; color: #b3bac7; }
 
-/* One line of player controls: ⏮ ⏪ ▶ ◀ ＋ ▶ 🗑, filling the row, evenly spaced; play and add-marker wider */
+/* Two lines of player controls: ⏮ ⏪ ● ▶ count-in, then ◀ ＋ ▶ 🗑 list; play and add-marker wider */
 .transportrow { display: flex; align-items: center; gap: 6px; margin-top: 10px; }
 .transportrow .tbtn { flex: 1 1 0; min-width: 0; height: 44px; min-height: 0; width: auto;
   padding: 0; border-radius: 10px; display: grid; place-items: center; font-size: 17px; }
 .transportrow #playBtn, .transportrow #addMarker { flex-grow: 1.4; } /* the two you hit most */
 .transportrow .tbtn svg { width: 20px; height: 20px; }
+.transportrow.markerrow { margin-top: 6px; }
+#countIn { color: var(--muted); }
+#countIn.on { color: #fff; }
+#countIn.counting svg { display: none; }
+.markersicon { display: inline-flex; align-items: center; gap: 6px; font-size: 14px; }
 .loopsizerow { margin-top: 10px; }
 .speedrow { margin-top: 8px; }
 .transportrow .playbtn-sm, .transportrow .btn.primary { border: 1px solid transparent; } /* same box as the bordered buttons */
@@ -367,37 +375,39 @@ kbd { background: var(--panel-2); border: 1px solid var(--line); border-bottom-w
 .score-mark b { position: absolute; left: 50%; transform: translateX(-50%); min-width: 14px; padding: 2px 3px; border-radius: 4px;
   background: var(--c); color: #10131a; font: 800 10px/1 system-ui, -apple-system, "Segoe UI", sans-serif; text-align: center; }
 
-/* count-in beat number, beside its option */
-.countin-beat { margin-left: auto; min-width: 26px; text-align: center; font-weight: 700; color: #10131a;
+/* count-in beat number, in its button */
+.countin-beat { min-width: 26px; text-align: center; font-weight: 700; color: #10131a;
   background: #ffd166; border-radius: 6px; padding: 1px 6px; }
 .countin-beat.hidden { display: none; }
 
-/* grade my playing */
-.gradebox.closed .gradebody { display: none; }
-.gradetools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.gradetools .eqselect { flex: 1 1 140px; min-width: 0; max-width: none; }
+/* recording a take */
+#gradeRec .ic-rec, #gradeRec .ic-recstop { fill: #ff6b6b; }
+#gradeRec .ic-recstop, #gradeRec.on .ic-rec { display: none; }
+#gradeRec.on .ic-recstop { display: block; }
 #gradeRec.on { border-color: #ff6b6b; background: rgba(255, 107, 107, 0.18); }
+#gradeRec.cant { opacity: 0.5; }
 .grademsg { font-size: 13px; margin-top: 8px; }
 .grademsg:empty { display: none; }
 .grademsg.busy { color: var(--warn); }
-.gradehint, .gradelegend { font-size: 12px; line-height: 1.45; margin-top: 8px; }
-.gradelegend i { font-style: normal; }
-.gradepasses { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
-.gradepasses span { flex-basis: 100%; font-size: 12px; }
-.graderow { display: grid; grid-template-columns: 52px 58px 1fr; gap: 8px; align-items: baseline; margin-top: 8px; font-size: 13px; }
-.graderow b { font-size: 18px; }
-.graderow b.verdict { font-size: inherit; }
-.gradenote { font-size: 13px; margin-top: 8px; }
 .gradewarn { font-size: 13px; margin-top: 10px; padding: 10px 12px; border: 1px solid var(--warn); border-radius: 10px; background: rgba(255, 180, 84, 0.1); }
 .gradewarn b { color: var(--warn); }
-#gradeClear { margin-top: 8px; }
 .g-good { color: var(--good); }
 .g-off { color: var(--warn); }
 .g-bad { color: #ff7b7b; }
 .g-unsure { color: var(--muted); }
-/* under each note of the music: timing, then pitch */
+/* under each note of the music: timing */
 .score-grade { position: absolute; transform: translateX(-50%); font: 700 10px/13px system-ui, -apple-system, "Segoe UI", sans-serif;
   font-style: normal; white-space: nowrap; }
-/* your take over the recording */
-.gradeplay { margin-top: 10px; padding-bottom: 4px; border-bottom: 1px solid var(--line); }
-#gradeMix { margin-top: 6px; }
+/* its volume, in Tracks */
+.trackgroup.notake .trackrow > :not(.takedel) { opacity: 0.5; }
+.takedel { min-width: 34px; min-height: 34px; padding: 4px; }
+.takedel:disabled { opacity: 0.3; cursor: default; }
+.takenote { font-size: 12px; padding: 0 0 4px 52px; }
+.takenote:empty { display: none; }
+.trackbody .eqctl, .trackbody .delayctl { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line); }
+.trackbody .eqctl .eqhead { flex-wrap: nowrap; }
+.trackbody .eqhead .eqselect { flex: 0 1 160px; min-width: 0; }
+.trackbody .eqhead .iconbtn { flex: none; }
+.trackbody .eqpanel { background: var(--panel); }
+.delayname { font-weight: 600; }
+.delayctl .eqselect { width: 100%; max-width: none; margin-top: 8px; }
