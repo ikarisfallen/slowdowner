@@ -5,7 +5,13 @@
 import { openMic, startRecording, measureDelay } from './grade/recorder.js';
 import { scoreNotes } from './score.js';
 
-export const IN_TIME = 30; // ms
+export const IN_TIME = 30; // ms, at full speed
+// Slowed down, the beats are further apart and the same slip is a smaller part
+// of one: the allowance widens with them, up to 60 ms (about where two notes
+// stop sounding together).
+export const inTime = (speed) => Math.round(Math.min(60, Math.max(IN_TIME, IN_TIME / (speed || 1))));
+// In a word: how a percentage reads.
+const verdict = (p) => (p >= 85 ? 'Locked in' : p >= 65 ? 'Solid' : p >= 40 ? 'Getting there' : 'Loose');
 export const IN_TUNE = 20; // cents
 const MAX_TAKE = 300; // s
 const NAMES = ['C', 'C♯', 'D', 'E♭', 'E', 'F', 'F♯', 'G', 'A♭', 'A', 'B♭', 'B'];
@@ -375,7 +381,7 @@ export function createGrader(app) {
     for (let k = 0; k < r.passes; k++) passes.push({ k, notes: notes.filter((n) => n.pass === k) });
     const full = Math.max(0, ...passes.map((p) => p.notes.length));
     for (const p of passes) p.partial = p.notes.length < 0.9 * full;
-    result = { ...r, notes, passes: passes.filter((p) => p.notes.length) };
+    result = { ...r, notes, passes: passes.filter((p) => p.notes.length), inTime: inTime(heardTake?.speed) };
     // show the last complete time round
     shown = (result.passes.filter((p) => !p.partial).pop() || result.passes[0])?.k ?? 'all';
     sync();
@@ -395,7 +401,7 @@ export function createGrader(app) {
     const count = (s) => notes.filter((n) => n.status === s).length;
     return {
       n: notes.length, wrong: count('wrong'), missed: count('missed'), dts, cs,
-      time: dts.length ? pct(dts, (d) => Math.abs(d) <= IN_TIME) : null,
+      time: dts.length ? pct(dts, (d) => Math.abs(d) <= result.inTime) : null,
       tune: cs.length ? pct(cs, (c) => Math.abs(c) <= IN_TUNE) : null,
     };
   }
@@ -430,11 +436,13 @@ export function createGrader(app) {
     if (s.time != null) {
       const lean = !result.delayKnown ? 'compared with your own average'
         : Math.abs(avgT) < 5 ? 'right on the recording’s time overall' : `${Math.round(Math.abs(avgT))} ms ${avgT > 0 ? 'late' : 'early'} overall`;
-      lines.push(row('Timing', `${s.time}%`, `within ${IN_TIME} ms · ${lean} · ${s.dts.length} of ${s.n} notes timed`));
+      lines.push(row('Timing', `${s.time}%`, `<b class="verdict">${verdict(s.time)}</b> · within ${result.inTime} ms · ${lean} · ${s.dts.length} of ${s.n} notes timed`));
     } else lines.push(row('Timing', '–', 'no note starts were clear enough'));
     if (s.tune != null) {
       const lean = Math.abs(avgC) < 4 ? 'in tune overall' : `${Math.round(Math.abs(avgC))} cents ${avgC > 0 ? 'sharp' : 'flat'} overall`;
-      lines.push(row('Pitch', `${s.tune}%`, `within ${IN_TUNE} cents · ${lean} · ${s.cs.length} of ${s.n} notes measured`));
+      const rec = shownNotes().filter((n) => n.stemCents != null).map((n) => n.stemCents);
+      const word = s.tune < 65 && rec.length >= 5 && s.tune >= pct(rec, (c) => Math.abs(c) <= IN_TUNE) - 5 ? 'Matches the record' : verdict(s.tune).replace('Locked in', 'In tune');
+      lines.push(row('Pitch', `${s.tune}%`, `<b class="verdict">${word}</b> · within ${IN_TUNE} cents · ${lean} · ${s.cs.length} of ${s.n} notes measured`));
     } else lines.push(row('Pitch', '–', 'no pitch was clear enough'));
     lines.push(row('Notes', `${s.n - s.wrong - s.missed}/${s.n}`, [s.missed && `${s.missed} not heard`, s.wrong && `${s.wrong} different from the music`].filter(Boolean).join(' · ') || 'all there'));
     // (players wander off pitch on records too: something to measure yourself against)
@@ -486,7 +494,7 @@ export function createGrader(app) {
       const { m, mq } = list[0], dt = median(list.filter((n) => n.dt != null).map((n) => n.dt)), cents = median(list.filter((n) => n.cents != null).map((n) => n.cents));
       const most = (s) => list.filter((n) => n.status === s).length > list.length / 2;
       if (most('missed')) { tags.push({ m, q: mq, rows: [{ text: '✕', cls: 'g-bad' }] }); continue; }
-      const time = dt == null ? { text: '?', cls: 'g-unsure' } : Math.abs(dt) <= IN_TIME ? { text: '●', cls: 'g-good' } : { text: `${dt > 0 ? '+' : '−'}${Math.round(Math.abs(dt))}`, cls: 'g-off' };
+      const time = dt == null ? { text: '?', cls: 'g-unsure' } : Math.abs(dt) <= result.inTime ? { text: '●', cls: 'g-good' } : { text: `${dt > 0 ? '+' : '−'}${Math.round(Math.abs(dt))}`, cls: 'g-off' };
       const tune = most('wrong') ? { text: noteName(list.find((n) => n.status === 'wrong').heard), cls: 'g-bad' }
         : cents == null ? { text: '?', cls: 'g-unsure' } : Math.abs(cents) <= IN_TUNE ? { text: '●', cls: 'g-good' } : { text: `${cents > 0 ? '♯' : '♭'}${Math.round(Math.abs(cents))}`, cls: 'g-off' };
       tags.push({ m, q: mq, rows: [time, tune] });

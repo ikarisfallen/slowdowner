@@ -386,6 +386,7 @@ kbd { background: var(--panel-2); border: 1px solid var(--line); border-bottom-w
 .gradepasses span { flex-basis: 100%; font-size: 12px; }
 .graderow { display: grid; grid-template-columns: 52px 58px 1fr; gap: 8px; align-items: baseline; margin-top: 8px; font-size: 13px; }
 .graderow b { font-size: 18px; }
+.graderow b.verdict { font-size: inherit; }
 .gradenote { font-size: 13px; margin-top: 8px; }
 #gradeClear { margin-top: 8px; }
 .g-good { color: var(--good); }
