@@ -369,3 +369,27 @@ kbd { background: var(--panel-2); border: 1px solid var(--line); border-bottom-w
 .countin-beat { margin-left: auto; min-width: 26px; text-align: center; font-weight: 700; color: #10131a;
   background: #ffd166; border-radius: 6px; padding: 1px 6px; }
 .countin-beat.hidden { display: none; }
+
+/* grade my playing */
+.gradebox.closed .gradebody { display: none; }
+.gradetools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.gradetools .eqselect { flex: 1 1 140px; min-width: 0; max-width: none; }
+#gradeRec.on { border-color: #ff6b6b; background: rgba(255, 107, 107, 0.18); }
+.grademsg { font-size: 13px; margin-top: 8px; }
+.grademsg:empty { display: none; }
+.grademsg.busy { color: var(--warn); }
+.gradehint, .gradelegend { font-size: 12px; line-height: 1.45; margin-top: 8px; }
+.gradelegend i { font-style: normal; }
+.gradepasses { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+.gradepasses span { flex-basis: 100%; font-size: 12px; }
+.graderow { display: grid; grid-template-columns: 52px 58px 1fr; gap: 8px; align-items: baseline; margin-top: 8px; font-size: 13px; }
+.graderow b { font-size: 18px; }
+.gradenote { font-size: 13px; margin-top: 8px; }
+#gradeClear { margin-top: 8px; }
+.g-good { color: var(--good); }
+.g-off { color: var(--warn); }
+.g-bad { color: #ff7b7b; }
+.g-unsure { color: var(--muted); }
+/* under each note of the music: timing, then pitch */
+.score-grade { position: absolute; transform: translateX(-50%); font: 700 10px/13px system-ui, -apple-system, "Segoe UI", sans-serif;
+  font-style: normal; white-space: nowrap; }

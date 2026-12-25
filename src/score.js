@@ -290,11 +290,12 @@ export function parseScore(text) {
   if (!part) throw new Error('No music found in this file');
   const title = (doc.querySelector('work-title') || doc.querySelector('movement-title'))?.textContent.trim() || '';
 
-  let divisions = 1, beats = 4, beatType = 4, tempo = null;
+  let divisions = 1, beats = 4, beatType = 4, tempo = null, transpose = 0;
   const measures = [];
   for (const m of part.querySelectorAll(':scope > measure')) {
     let pos = 0, maxPos = 0;
-    const info = { forward: false, backward: false, times: 2, endingStart: null, endingStop: false };
+    const notes = []; // [{ q (quarter notes into the bar), d, midi, tied }]
+    const info = { notes, forward: false, backward: false, times: 2, endingStart: null, endingStop: false };
     for (const el of m.children) {
       switch (el.nodeName) {
         case 'attributes': {
@@ -302,6 +303,8 @@ export function parseScore(text) {
           if (d) divisions = +d.textContent || 1;
           const b = el.querySelector('time > beats'), bt = el.querySelector('time > beat-type');
           if (b && bt) { beats = parseInt(b.textContent, 10) || 4; beatType = +bt.textContent || 4; }
+          const tr = el.querySelector('transpose');
+          if (tr) transpose = +(tr.querySelector('chromatic')?.textContent || 0) + 12 * +(tr.querySelector('octave-change')?.textContent || 0);
           break;
         }
         case 'direction':
@@ -312,6 +315,10 @@ export function parseScore(text) {
         }
         case 'note': {
           if (el.querySelector('chord') || el.querySelector('grace')) break;
+          const midi = soundingPitch(el, transpose);
+          if (midi != null && +(el.querySelector('staff')?.textContent || 1) === 1) {
+            notes.push({ q: pos / divisions, d: +(el.querySelector('duration')?.textContent || 0) / divisions, midi, tied: !!el.querySelector('tie[type="stop"]') });
+          }
           pos += +(el.querySelector('duration')?.textContent || 0);
           maxPos = Math.max(maxPos, pos);
           break;
@@ -378,7 +385,32 @@ export function parseScore(text) {
   // sit on another staff than the notes)
   const chordPart = [...doc.querySelectorAll('part')].find((p) => p.querySelector('harmony')) || part;
   const chords = readChords(chordPart);
-  return { title, bars, totalQ: q, tempo, measures: measures.length, lens: measures.map((m) => m.lenQ), chords };
+  return { title, bars, totalQ: q, tempo, measures: measures.length, lens: measures.map((m) => m.lenQ), chords, notes: measures.map((m) => m.notes) };
+}
+
+const STEPS = { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 };
+// A <note>'s sounding pitch as a MIDI number (null for a rest).
+function soundingPitch(el, transpose) {
+  const p = el.querySelector('pitch');
+  if (!p) return null;
+  const alter = +(p.querySelector('alter')?.textContent || 0), octave = +(p.querySelector('octave')?.textContent || 0);
+  return 12 * (octave + 1) + STEPS[p.querySelector('step')?.textContent.trim()] + alter + transpose;
+}
+
+// The line to play, in playing order: [{ q, d, midi, m, mq }] (q = position in
+// the whole score, m / mq = written bar and position in it). Tied notes are
+// one note; where several start together, the lowest counts.
+export function scoreNotes(score) {
+  const out = [];
+  for (const b of score.bars) {
+    for (const n of score.notes[b.m].slice().sort((x, y) => x.q - y.q || x.midi - y.midi)) {
+      const q = b.startQ + n.q, last = out[out.length - 1];
+      if (n.tied && last?.midi === n.midi && Math.abs(last.q + last.d - q) < 0.01) { last.d += n.d; continue; }
+      if (last && Math.abs(last.q - q) < 0.01) continue;
+      out.push({ q, d: n.d, midi: n.midi, m: b.m, mq: n.q });
+    }
+  }
+  return out;
 }
 
 // Index of the bar (in playing order) that contains score position q.

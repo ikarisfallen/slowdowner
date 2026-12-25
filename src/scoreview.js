@@ -20,6 +20,7 @@
 // is placed between the notes' drawn positions (so it lands on each note when
 // it sounds, whatever the spacing).
 
+const GRADES_H = 28; // room for the two rows of grades (timing, pitch)
 const LINES_PER_CHUNK = 8;
 const KEEP_CHUNKS = 6;
 const SHOWN_LINES = 2.5;
@@ -305,7 +306,7 @@ export class ScoreView {
 
   // Room under a line for its degree rows and the marker tags.
   _below(line) {
-    return (line.degStack ? 6 + line.degStack * 12 : 0) + 22;
+    return (line.degStack ? 6 + line.degStack * 12 : 0) + (this._grades ? GRADES_H : 0) + 22;
   }
 
   _lineOf(m) {
@@ -467,8 +468,8 @@ export class ScoreView {
 
   _slot(line) {
     const s = { el: el('div', 'score-line'), clip: el('div', 'score-clip'), overlay: el('div', 'score-overlay'), line };
-    s.loop = el('div'); s.marks = el('div'); s.pins = el('div'); s.degs = el('div');
-    s.overlay.append(s.loop, s.marks, s.pins, s.degs);
+    s.loop = el('div'); s.marks = el('div'); s.pins = el('div'); s.degs = el('div'); s.grades = el('div');
+    s.overlay.append(s.loop, s.marks, s.pins, s.degs, s.grades);
     s.el.append(s.clip, s.overlay);
     s.el.style.height = `${line.H}px`;
     s.el.dataset.bars = `${line.a + 1}-${line.b + 1}`; // (written bars, numbered from 1)
@@ -481,6 +482,7 @@ export class ScoreView {
     this.view.append(s.el);
     this._paintLoop(s);
     this._paintDegs(s);
+    this._paintGrades(s);
     this._paintMarks(s);
     this._paintPins(s);
     return s;
@@ -570,7 +572,7 @@ export class ScoreView {
   }
   _paintMarks(s) {
     const L = s.line;
-    const top = L.top - L.pad, tagY = L.degY + (L.degStack ? L.degStack * 12 + 3 : 0), h = tagY - top;
+    const top = L.top - L.pad, tagY = L.degY + (L.degStack ? L.degStack * 12 + 3 : 0) + (this._grades ? GRADES_H : 0), h = tagY - top;
     s.marks.innerHTML = (this._marks || []).map(({ m, q, color, label }) => {
       const x = this._edgeX(L, m, q);
       return x == null ? '' : `<i class="score-mark" style="left:${x.toFixed(1)}px;top:${top.toFixed(1)}px;height:${h.toFixed(1)}px;--c:${color}"><b style="top:${h.toFixed(1)}px">${label}</b></i>`;
@@ -589,6 +591,23 @@ export class ScoreView {
     const L = s.line;
     s.degs.innerHTML = !L.degs ? '' : L.degs.map((d) =>
       `<i class="score-deg" style="left:${d.x.toFixed(1)}px;top:${(L.degY + d.row * 12).toFixed(1)}px">${d.text}</i>`).join('');
+  }
+
+  // Grades for a recorded take: [{ m, q, rows: [{ text, cls }] }], a small
+  // stack under each note (below the degrees); null takes them away.
+  setGrades(tags) {
+    const had = !!this._grades;
+    this._grades = tags;
+    if (!this.osmd) return;
+    if (had !== !!tags) this._relayout(); // (the lines need more or less room)
+    else for (const s of this.slots.values()) this._paintGrades(s);
+  }
+  _paintGrades(s) {
+    const L = s.line, y = L.degY + (L.degStack ? L.degStack * 12 + 3 : 0);
+    s.grades.innerHTML = (this._grades || []).map(({ m, q, rows }) => {
+      const x = this._x(L, m, q);
+      return x == null ? '' : rows.map((r, k) => `<i class="score-grade ${r.cls}" style="left:${x.toFixed(1)}px;top:${(y + k * 13).toFixed(1)}px">${r.text}</i>`).join('');
+    }).join('');
   }
 
   // Small pins over the bars that have a sync point.
@@ -681,6 +700,7 @@ export class ScoreView {
     this._loopSpans = this._pinMs = this._marks = null;
     this._loopKey = '';
     this._degInfo = null;
+    this._grades = null;
     this.view.style.height = '';
     this.cursor.classList.add('hidden');
     this.sel.classList.add('hidden');

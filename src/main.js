@@ -6,6 +6,7 @@ import { Waveform, computePeaks, markerColor } from './waveform.js';
 import { scoreText, parseScore, barAtQ, makeSyncMap, withSyncPoint, chordAt, degreeLabel, formOnlyXml, withoutDegreeText } from './score.js';
 import { ScoreView } from './scoreview.js';
 import { createEqChain, EqGraph, normalizeEq, BUILTIN_PRESETS, EQ_TYPES, BAND_COLORS, hasGain, hasQ, cloneBands, defaultBands, F_MIN, F_MAX, Q_MIN, Q_MAX } from './eq.js';
+import { createGrader } from './gradeui.js';
 import * as db from './db.js';
 import * as drive from './drive.js';
 
@@ -296,6 +297,20 @@ function render() {
       ${segLine({ id: 'speed', label: 'Speed', values: [35, 50, 65, 75, 85, 100], min: 25, max: 150, title: 'Playback speed (%)' })}
     </div>
     <label class="scoreopt" id="countInOpt"><input type="checkbox" id="countIn" /> 4-beat count-in each time the loop starts again <span class="countin-beat mono hidden" id="countInBeat"></span></label>
+
+    <div id="gradeBox" class="trackmix gradebox hidden">
+      <button class="trackmix-head" id="gradeHead" aria-label="Show or hide grading"><span id="gradeChev">▸</span> <span class="trackmix-title">Grade my playing</span></button>
+      <div class="gradebody">
+        <div class="gradetools">
+          <button class="btn" id="gradeRec" title="Count in, then record yourself playing along">● Record a take</button>
+          <button class="btn ghost" id="gradeDelay" title="Plays clicks and listens for them, to find how late sound gets back to the app on this device">Measure delay</button>
+          <select id="gradeMic" class="eqselect hidden" aria-label="Input to record"></select>
+        </div>
+        <div class="grademsg" id="gradeMsg" role="status"></div>
+        <div class="gradehint muted" id="gradeHint">Plays the loop with a count-in and records you playing along, then compares each note with the recording. Wear closed headphones so only you are recorded. The recording stays on this device.</div>
+        <div id="gradeResult" class="hidden"></div>
+      </div>
+    </div>
 
     <div id="trackMix" class="trackmix hidden"></div>
 
@@ -787,12 +802,12 @@ const countIn = { active: false, timers: [], oscs: [], until: 0 };
 function countInWanted() {
   return countInOn && state.loopOn && !!state.draftLoop && document.visibilityState === 'visible';
 }
-// One beat (s, at the current speed) at the loop's start.
-function countInBeat() {
-  const sc = state.score, L = state.draftLoop;
+// One beat (s, at the current speed) at song time `from`.
+function countInBeat(from) {
+  const sc = state.score;
   let secPerQ = 0.5, beatQ = 1;
   if (sc?.map) {
-    const q = sc.map.timeToQ(L.start), d = sc.map.qToTime(q + 1) - sc.map.qToTime(q);
+    const q = sc.map.timeToQ(from), d = sc.map.qToTime(q + 1) - sc.map.qToTime(q);
     if (d > 0.1 && d < 3) secPerQ = d;
     const i = q >= 0 ? tBarAtQ(q) : 0;
     const bt = i >= 0 ? tBar(i).beatType : 4;
@@ -814,13 +829,14 @@ function countInClick(when, accent) {
   osc.onended = () => { try { osc.disconnect(); g.disconnect(); } catch {} };
   countIn.oscs.push(osc);
 }
-function startCountIn() {
-  const L = state.draftLoop, ctx = state.audioCtx;
-  if (!L || !ctx || !state.engine) return;
+function startCountIn(from = state.draftLoop?.start) {
+  const ctx = state.audioCtx;
+  if (from == null || !ctx || !state.engine) return;
   countIn.active = true;
   state.engine.pause();
-  state.engine.seek(L.start);
-  const beat = countInBeat(), t0 = ctx.currentTime + 0.02;
+  grader.paused(ctx.currentTime);
+  state.engine.seek(from);
+  const beat = countInBeat(from), t0 = ctx.currentTime + 0.02;
   const lat = state.engine.latency || 0;
   const show = (k) => { const b = $('#countInBeat'); b.textContent = k ? String(k) : ''; b.classList.toggle('hidden', !k); };
   for (let k = 0; k < 4; k++) {
@@ -837,6 +853,7 @@ function startCountIn() {
     if (!state.playing || !state.engine) return;
     countIn.until = performance.now() + 1000 * (lat + 0.1); // (heardPosition: no loop-wrap mapping yet)
     state.engine.play();
+    grader.started(ctx.currentTime + 0.02, from); // (the engine starts 20 ms ahead)
   }, startIn * 1000));
 }
 function cancelCountIn() {
@@ -877,6 +894,8 @@ function loop(ts) {
   if (!state.engine) return;
   const pos = state.engine.getPosition();
   checkCountIn();
+  grader.check();
+  if (!state.playing) return; // (the take was cut short)
   updatePlayhead(countIn.active ? state.engine.getPosition() : pos);
   if (!state.loopOn && state.buffer && pos >= state.buffer.duration - 0.02) {
     pausePlayback();
@@ -913,6 +932,9 @@ async function togglePlay() {
     }
   }
   state.engine.play();
+  nowPlaying();
+}
+function nowPlaying() {
   state.playing = true;
   setPlayIcon(true);
   acquireWakeLock();
@@ -920,18 +942,46 @@ async function togglePlay() {
   sessionAudioPlay();
   raf = requestAnimationFrame(loop);
 }
+// Count in four beats, then play from `from` (recording a take).
+async function playWithCountIn(from) {
+  const ctx = ensureAudio();
+  if (ctx.state === 'suspended') await ctx.resume();
+  if (!state.engine) throw new Error('the audio isn’t ready');
+  nowPlaying();
+  startCountIn(from);
+}
 
 function pausePlayback() {
   if (!state.engine) return;
   cancelCountIn();
   state.engine.pause();
+  grader.paused(state.audioCtx?.currentTime ?? 0);
   state.playing = false;
   setPlayIcon(false);
   releaseWakeLock();
   sessionAudioPause();
   if (navigator.mediaSession) navigator.mediaSession.playbackState = 'paused';
   cancelAnimationFrame(raf);
+  grader.finish(); // (does nothing unless a take is being recorded)
 }
+
+// ---------- grade my playing ----------
+const grader = createGrader({
+  state,
+  getScoreView: () => scoreView,
+  startPlayback: playWithCountIn,
+  stopPlayback,
+  async ensureRunning() {
+    const ctx = ensureAudio();
+    if (ctx.state === 'suspended') await ctx.resume();
+    return ctx;
+  },
+  // song position leaving the app right now (heardPosition without the device's delay)
+  graphPosition: () => state.engine.getPosition() - (state.engine.latency / 2) * (1 + state.speed) + 0.015 * state.speed,
+  outputDelay,
+  toast,
+});
+
 // Song position you're hearing right now: the engine's reported position runs
 // ahead by its processing delay (about half input-side, half output-side, the
 // output half scaled by speed), and it's refreshed every 30 ms (~15 ms old).
@@ -1662,6 +1712,7 @@ const scorePos = () => (state.engine ? (state.playing ? heardPosition() : state.
 async function loadScore(song) {
   const gen = ++scoreGen;
   scoreMarksKey = '';
+  grader.reset();
   state.score = null;
   state.scoreSync = false;
   state.scoreSel = null;
@@ -1921,6 +1972,7 @@ function syncScoreUI() {
   }
   showSelected();
   updateWaveBars();
+  grader.sync();
 }
 
 async function attachScore(file) {
@@ -2558,7 +2610,10 @@ function wireShell() {
   };
   document.addEventListener('visibilitychange', maybeAutoSync);
   // count-in: off screen the engine loops on its own again (and back on screen, the app does)
-  document.addEventListener('visibilitychange', () => { if (document.visibilityState !== 'visible') cancelCountIn(); applyEngineParams(); });
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState !== 'visible') { grader.interrupt('the app went to the background'); cancelCountIn(); }
+    applyEngineParams();
+  });
   $('#countIn').checked = countInOn;
   $('#countIn').onchange = (e) => {
     countInOn = e.target.checked;
@@ -2651,6 +2706,7 @@ function wireShell() {
   $('#pitchReset').onclick = () => setPitch(0);
 
   initEqUI();
+  grader.init();
 
 
   window.addEventListener('keydown', (e) => {
