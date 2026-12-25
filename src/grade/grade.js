@@ -153,7 +153,8 @@ function playbackOffset(tapSwell, refSwell, seg, songAt) {
 //   playback to take), delayKnown }
 // out: { notes: [{ id, pass, status, dt (ms, + = late), cents (+ = sharp),
 //   heard, stem (the note the stem plays, where it isn't the score's),
-//   stemCents (how far off the stem's own pitch is) }], passes, tuning (cents), delayKnown, lag (ms), match }
+//   stemCents (how far off the stem's own pitch is) }], passes, starts (per
+//   pass: where in the take its first instant is, s), offsets (s, diagnostics), tuning (cents), delayKnown, lag (ms), match }
 // status: 'ok' | 'wrong' | 'missed' | 'unsure'; dt / cents null when unsure.
 export function gradeTake(input) {
   const { rate, refStart, segments, loop, speed, pitch, delay, delayKnown } = input;
@@ -194,7 +195,7 @@ export function gradeTake(input) {
   const takeX = toAnalysisRate(input.take, rate);
   const len = loop ? loop.end - loop.start : 0;
   const refSwell = swell(refX), tapSwell = input.tap ? swell(toAnalysisRate(input.tap, rate)) : null;
-  const E = [];
+  const E = [], starts = [], offsets = [];
   let pass = 0, match = null;
   for (const seg of segments) {
     const songAt = (s) => { // song time (in ref) s seconds after the segment's start
@@ -204,6 +205,7 @@ export function gradeTake(input) {
     };
     const o = tapSwell ? playbackOffset(tapSwell, refSwell, seg, songAt) : { offset: 0, match: 0 };
     match = match == null ? o.match : Math.min(match, o.match);
+    offsets.push(o.offset);
     for (let k = 0; k < 1000; k++) {
       let any = false;
       for (const n of notes) {
@@ -215,11 +217,12 @@ export function gradeTake(input) {
         any = true;
         E.push({ id: n.id, midi: n.midi + pitch, alt: n.alt == null ? null : n.alt + pitch, stemCents: n.stemCents ?? null, stemAt: n.stemAt == null ? null : n.stemAt + pitch, t: t + delay, d: n.d / speed, sure: n.sure, pass: pass + k });
       }
+      if (any) starts.push(seg.at + (k * len) / speed);
       if (!any || !loop) { pass += any ? k + 1 : k; break; }
     }
   }
   E.sort((a, b) => a.t - b.t);
-  if (!E.length) return { notes: [], passes: 0, tuning: tuning * 100, delayKnown, lag: 0, match };
+  if (!E.length) return { notes: [], passes: 0, starts, offsets, tuning: tuning * 100, delayKnown, lag: 0, match };
 
   // 3. your notes
   const mine = detectNotes(takeX, { tuningCents: 0, maxNote: 74 });
@@ -280,7 +283,9 @@ export function gradeTake(input) {
     for (const r of out) if (r.dt != null) r.dt -= mid;
     lag += mid / 1000;
   }
-  return { notes: out, passes: pass, tuning: tuning * 100, delayKnown, lag: lag * 1000, match };
+  // (the playback starts a fixed moment after it's told to, both when recording
+  // and when the take is played back, so that part (offsets) isn't added here)
+  return { notes: out, passes: pass, starts: starts.map((s) => s + delay + lag), offsets, tuning: tuning * 100, delayKnown, lag: lag * 1000, match };
 }
 
 // The recording's tuning (semitones off A440), from a few stretches of the band

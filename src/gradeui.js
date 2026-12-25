@@ -13,11 +13,12 @@ const noteName = (midi) => NAMES[((midi % 12) + 12) % 12];
 const median = (a) => { const s = a.slice().sort((x, y) => x - y); return s.length ? s[s.length >> 1] : null; };
 const pct = (a, ok) => Math.round((100 * a.filter(ok).length) / a.length);
 
-// app: { state, getScoreView, startPlayback(from), stopPlayback(), graphPosition(), outputDelay(), toast }
+// app: { state, getScoreView, startPlayback(from), stopPlayback(), graphPosition(), outputDelay(), toast,
+//   ensureRunning(), matchSettings({ speed, pitch, loop }), playFrom(pos) → audio-clock start, trackRow(i), row(opts) }
 export function createGrader(app) {
   const { state } = app;
   const $ = (s) => document.querySelector(s);
-  let mode = 'idle'; // idle | opening | recording | grading | measuring
+  let mode = 'idle'; // idle | opening | recording | grading | measuring | listening
   let take = null; // while recording: { mic, rec, segments, key, from, offCount, okAt }
   let result = null; // { notes (with m, q), passes: [{ k, notes, partial }], tuning, … }
   let shown = 'all'; // the pass on show
@@ -25,6 +26,9 @@ export function createGrader(app) {
   let open = localStorage.getItem('gradeOpen') === '1';
   let gen = 0; // (a new song makes work in progress void)
   const tunings = new Map(); // song id → semitones
+  let heardTake = null; // the graded take's sound: { audio, rate, level, loop, from, speed, pitch, starts, ends }
+  let player = null; // while listening back: { src, gain, ctx, at, pos, first, span, offCount }
+  const mix = { volume: Number(localStorage.getItem('takeVolume') ?? 1), muted: false }; // how loud your take plays
 
   // ---- the device's delay, per input ----
   const delays = () => { try { return JSON.parse(localStorage.getItem('gradeDelays')) || {}; } catch { return {}; } };
@@ -109,6 +113,7 @@ export function createGrader(app) {
   }
   // Every frame: a changed speed, pitch or loop, or a jump, ends the take there.
   function check() {
+    if (mode === 'listening') { checkListening(); return; }
     if (mode !== 'recording' || !take) return;
     const seg = take.segments[take.segments.length - 1], now = take.ctx.currentTime;
     if (take.key !== settingsKey()) { interrupt('the speed, pitch or loop changed'); return; }
@@ -121,7 +126,8 @@ export function createGrader(app) {
       off = Math.abs(app.graphPosition() - want);
       off = Math.min(off, Math.abs(len - off));
     } else off = Math.abs(app.graphPosition() - want);
-    if (off < 0.3) { take.offCount = 0; take.okAt = now; } else if (++take.offCount > 10) interrupt('the playhead moved');
+    // (out of place for a moment is only a late position report)
+    if (off < 0.3) { take.offCount = 0; take.okAt = now; } else if (++take.offCount > 2 && now - take.okAt > 0.2) interrupt('the playhead moved');
     if (now - take.segments[0].at > MAX_TAKE) app.stopPlayback();
   }
   function interrupt(why) {
@@ -134,6 +140,7 @@ export function createGrader(app) {
 
   // Playback stopped: that's the take.
   async function finish() {
+    if (mode === 'listening') { stopListening(); return; }
     if (mode !== 'recording' || !take) return;
     const t = take, mine = gen;
     setMode('grading', 'Listening back…');
@@ -155,11 +162,13 @@ export function createGrader(app) {
     for (let i = 0; i < audio.mic.length; i += 3) peak = Math.max(peak, Math.abs(audio.mic[i]));
     if (peak < 0.004) { setMode('idle', 'Hardly any sound came in. Check that the right input is picked and turned up.'); return; }
     try {
+      const sound = audio.mic.slice(); // (the grader takes the original)
       const input = gradingInput(t, segments, audio);
       const { result: r, error } = await runWorker(input.data, input.transfer);
       if (mine !== gen) return;
       if (error) throw new Error(error);
       tunings.set(state.song.id, r.tuning / 100);
+      heardTake = { audio: sound, rate: audio.rate, level: input.level, loop: t.loop, from: t.from, speed: t.speed, pitch: t.pitch, starts: r.starts, end: Math.max(...segments.map((s) => s.end)) };
       setMode('idle', '');
       showResult(r, input.byId);
     } catch (e) {
@@ -191,6 +200,9 @@ export function createGrader(app) {
       notes: all.filter((n) => n.t > refStart + 0.3 && n.t < refEnd - 0.3).map(({ id, t: at, d, midi }) => ({ id, t: at, d, midi })),
       delay, delayKnown: known, tuning: tunings.get(state.song.id),
     };
+    // your take plays back about as loud as the bass track
+    const rms = (x) => Math.sqrt(x.reduce((s, v) => s + v * v, 0) / Math.max(1, x.length));
+    const level = Math.min(40, Math.max(0.2, rms(ref) / (rms(audio.mic) || 1)));
     const transfer = [ref.buffer, audio.mic.buffer, ...(audio.tap ? [audio.tap.buffer] : [])];
     if (data.tuning == null) {
       // the band's tuning (the other stems; else the bass itself)
@@ -198,7 +210,7 @@ export function createGrader(app) {
       data.tuningPieces = [0.1, 0.25, 0.4, 0.55, 0.7, 0.85].map((f) => mono(from, f * dur, f * dur + 10));
       transfer.push(...data.tuningPieces.map((x) => x.buffer));
     }
-    return { data, transfer, byId };
+    return { data, transfer, byId, level };
   }
   function runWorker(data, transfer) {
     return new Promise((resolve, reject) => {
@@ -207,6 +219,97 @@ export function createGrader(app) {
       w.onerror = (e) => { w.terminate(); reject(new Error(e.message || 'the grader stopped')); };
       w.postMessage(data, transfer);
     });
+  }
+
+  // ---- listening back ----
+  // Your take on top of the recording: the time round that's on show, over and
+  // over (All: each in turn). The passes are cut out of the take and laid end to
+  // end, so they repeat in step with the player's own loop.
+  function takeBuffer(ctx) {
+    const T = heardTake, which = shown === 'all' ? result.passes.map((p) => p.k) : [shown];
+    const span = T.loop ? (T.loop.end - T.loop.start) / T.speed : T.end - T.starts[0] + 0.5;
+    const n = Math.round(span * which.length * T.rate), buf = ctx.createBuffer(1, n, T.rate), out = buf.getChannelData(0), fade = Math.round(0.005 * T.rate);
+    which.forEach((k, i) => {
+      const a = Math.round(T.starts[k] * T.rate), o = Math.round(i * span * T.rate), end = Math.round((i + 1) * span * T.rate);
+      // (nothing recorded past where you stopped)
+      const len = Math.min(end - o, n - o, T.audio.length - a);
+      for (let j = Math.max(0, -a); j < len; j++) out[o + j] = T.audio[a + j] * Math.min(1, j / fade, (len - j) / fade);
+    });
+    return { buf, span, count: which.length };
+  }
+  const takeGain = () => (mix.muted ? 0 : mix.volume * (heardTake?.level ?? 1));
+
+  async function listen() {
+    if (mode !== 'idle' || !heardTake || !result) return;
+    const mine = gen;
+    app.stopPlayback();
+    mode = 'listening'; // (first: the loop's count-in stays off while listening)
+    try {
+      const ctx = await app.ensureRunning();
+      if (mine !== gen || mode !== 'listening') return;
+      if (!state.engine) throw new Error('the audio isn’t ready');
+      app.matchSettings(heardTake);
+      playTake(null, 0);
+      sync();
+    } catch (e) {
+      console.error('Playing the take failed:', e);
+      app.stopPlayback();
+      stopListening();
+      if (mine === gen) setMode('idle', `Couldn’t play your take: ${e.message}`);
+    }
+  }
+  // Start (or start over) the song and the take together, from song time `from`
+  // (null: the beginning) in the turn'th time round.
+  function playTake(from, turn) {
+    dropPlayer();
+    const T = heardTake, ctx = state.audioCtx;
+    const { buf, span, count } = takeBuffer(ctx), start = T.loop ? T.loop.start : T.from;
+    const inside = from != null && from >= start && from < start + span * T.speed - 0.05;
+    const pos = inside ? from : start, into = (turn % count) * span + (pos - start) / T.speed;
+    const src = ctx.createBufferSource(), gain = ctx.createGain();
+    src.buffer = buf;
+    if (T.loop) { src.loop = true; src.loopStart = 0; src.loopEnd = span * count; }
+    gain.gain.value = takeGain();
+    src.connect(gain);
+    gain.connect(state.gain); // (after the EQ: that's for the song)
+    const at = app.playFrom(pos);
+    src.start(at, into);
+    player = { src, gain, ctx, at, pos, into, span, count, key: settingsKey(), offCount: 0 };
+    const me = player;
+    src.onended = () => { if (player === me && !T.loop) app.stopPlayback(); };
+  }
+  function dropPlayer() {
+    const p = player;
+    player = null;
+    if (!p) return;
+    try { p.src.stop(); } catch {}
+    try { p.src.disconnect(); p.gain.disconnect(); } catch {}
+  }
+  function stopListening() {
+    dropPlayer();
+    if (mode !== 'listening') return;
+    mode = 'idle';
+    app.settingsBack();
+    sync();
+  }
+  // Changed speed, pitch or loop: stop. A jump: carry on from there, in step.
+  function checkListening() {
+    const p = player, T = heardTake;
+    if (!p) return;
+    if (p.ctx !== state.audioCtx) { stopListening(); return; }
+    if (p.key !== settingsKey()) { app.toast('Stopped: your take only fits its own speed, pitch and loop'); app.stopPlayback(); return; }
+    const t = p.ctx.currentTime - p.at;
+    if (t < 0.3) return;
+    const start = T.loop ? T.loop.start : T.from, len = p.span * T.speed, now = app.graphPosition();
+    let off = Math.abs(now - (start + ((p.pos - start + t * T.speed) % len)));
+    if (T.loop) off = Math.min(off, Math.abs(len - off));
+    if (off < 0.15) { p.offCount = 0; p.okAt = t; return; }
+    if (++p.offCount > 1 && t - (p.okAt ?? 0) > 0.1) playTake(now, Math.floor((p.into + t) / p.span));
+  }
+  function listenButton() {
+    if (mode !== 'listening') { listen(); return; }
+    app.stopPlayback();
+    stopListening(); // (if playback had already died)
   }
 
   // ---- measuring the delay ----
@@ -280,7 +383,8 @@ export function createGrader(app) {
   }
   function clearResult() {
     if (!result) return;
-    result = null;
+    if (mode === 'listening') { app.stopPlayback(); stopListening(); }
+    result = heardTake = null;
     app.getScoreView()?.setGrades(null);
     sync();
   }
@@ -346,14 +450,28 @@ export function createGrader(app) {
     const chip = (v, label) => `<button class="chip${shown === v ? ' on' : ''}" data-pass="${v}">${label}</button>`;
     const chips = result.passes.length > 1
       ? `<div class="gradepasses"><span class="muted">Each time round (timing · pitch)</span>${result.passes.map((p) => { const q = summary(p.notes); return chip(p.k, `${p.k + 1}${p.partial ? ' (part)' : ''}: ${q.time ?? '–'}% · ${q.tune ?? '–'}%`); }).join('')}${chip('all', 'All')}</div>` : '';
-    box.innerHTML = `${chips}${lines.join('')}
+    const on = mode === 'listening';
+    const play = `<div class="gradeplay"><button class="btn${on ? ' on' : ''}" id="gradePlay" title="Hear your take together with the recording">${on ? '■ Stop' : '▶ Play my take with the recording'}</button><div id="gradeMix"></div></div>`;
+    box.innerHTML = `${chips}${play}${lines.join('')}
       <div class="gradelegend muted">On the music, top row: timing in ms (+ late, − early). Bottom row: pitch in cents (♯ sharp, ♭ flat). <i class="g-good">●</i> good, <i class="g-unsure">?</i> couldn’t tell, <i class="g-bad">✕</i> not heard, a red letter is the note heard instead.</div>
       <button class="btn ghost" id="gradeClear">Clear the grades</button>`;
     box.querySelectorAll('[data-pass]').forEach((b) => (b.onclick = () => {
       shown = b.dataset.pass === 'all' ? 'all' : Number(b.dataset.pass);
       drawResult();
       drawOnScore();
+      if (mode === 'listening') playTake(null, 0);
     }));
+    $('#gradePlay').onclick = listenButton;
+    $('#gradePlay').disabled = mode !== 'idle' && !on;
+    const setGain = () => { if (player) player.gain.gain.value = takeGain(); };
+    $('#gradeMix').append(
+      app.row({
+        name: 'My take', get: () => mix,
+        setVolume: (v) => { mix.volume = v; mix.muted = false; localStorage.setItem('takeVolume', String(v)); setGain(); },
+        setMuted: (m) => { mix.muted = m; setGain(); },
+      }),
+      ...state.tracks.map((_, i) => app.trackRow(i)),
+    );
     $('#gradeClear').onclick = clearResult;
   }
 
@@ -387,11 +505,13 @@ export function createGrader(app) {
   function reset() {
     gen++;
     if (take) { take.rec.stop().catch(() => {}); take.mic.close(); take = null; }
+    stopListening();
+    heardTake = null;
     if (mode !== 'measuring') mode = 'idle';
     message = '';
     result = null;
     app.getScoreView()?.setGrades(null);
     sync();
   }
-  return { init, sync, reset, check, started, paused, finish, interrupt, get recording() { return mode === 'recording'; }, get result() { return result; } };
+  return { init, sync, reset, check, started, paused, finish, interrupt, get recording() { return mode === 'recording'; }, get listening() { return mode === 'listening'; }, get result() { return result; } };
 }

@@ -255,11 +255,6 @@ function render() {
       <button class="libbtn" data-open-library title="Open library">${ICON_LIBRARY}<span>Library</span></button>
     </div>
     <div class="wavewrap"><canvas class="wave" id="wave"></canvas><div class="waveloading hidden" id="waveLoading"><span class="spin">⟳</span> <span id="waveLoadingText">Loading…</span></div></div>
-    <div class="scorewrap hidden" id="scoreWrap">
-      <div class="scorestrip" id="scoreStrip"></div>
-      <div class="scorestrip offstage" id="formStrip"></div>
-      <div class="scoremsg muted hidden" id="scoreMsg"></div>
-    </div>
     <div class="wavetools">
       <span class="wavetools-l scorebar hidden" id="scoreBar">
         <button class="chip" id="scoreSyncBtn" title="Line the sheet music up with the recording">Sync</button>
@@ -279,6 +274,11 @@ function render() {
         <button class="btn ghost" id="scoreClear" title="Remove all sync points">Clear</button>
       </div>
     <div class="scoresynchint muted hidden" id="scoreSyncHint">Play the song and press the button on the first beat of each bar (a slower speed makes it easier), or pause right on a bar's first beat and press it. Tap a bar in the music to pick it. Bar lines show on the waveform while syncing.</div>
+    <div class="scorewrap hidden" id="scoreWrap">
+      <div class="scorestrip" id="scoreStrip"></div>
+      <div class="scorestrip offstage" id="formStrip"></div>
+      <div class="scoremsg muted hidden" id="scoreMsg"></div>
+    </div>
     <div class="timerow"><span class="mono" id="curTime">0:00</span><span class="mono muted" id="loopReadout">No loop set</span><span class="mono muted" id="durTime">0:00</span></div>
 
     <div class="transportrow">
@@ -679,6 +679,7 @@ async function loadSong(song, { autoplay = false } = {}) {
   state.eq = normalizeEq(song.settings?.eq);
 
   $('#player').classList.remove('hidden');
+  $('#player').classList.toggle('withscore', !!scoreCfg()); // (a lower waveform)
   $('#songTitle').textContent = song.name;
   showWaveLoading(song.blob ? `Loading “${song.name}”…` : `Downloading “${song.name}”…`);
 
@@ -800,7 +801,7 @@ function applyEngineParams() {
 let countInOn = localStorage.getItem('countIn') === '1';
 const countIn = { active: false, timers: [], oscs: [], until: 0 };
 function countInWanted() {
-  return countInOn && state.loopOn && !!state.draftLoop && document.visibilityState === 'visible';
+  return countInOn && state.loopOn && !!state.draftLoop && document.visibilityState === 'visible' && !grader.listening;
 }
 // One beat (s, at the current speed) at song time `from`.
 function countInBeat(from) {
@@ -980,6 +981,33 @@ const grader = createGrader({
   graphPosition: () => state.engine.getPosition() - (state.engine.latency / 2) * (1 + state.speed) + 0.015 * state.speed,
   outputDelay,
   toast,
+  // listening back to a take: put its speed, pitch and loop back
+  matchSettings({ speed, pitch, loop }) {
+    if (state.speed !== speed) setSpeed(speed * 100);
+    if (state.pitch !== pitch) setPitch(pitch);
+    const cur = state.loopOn && state.draftLoop;
+    if (!loop) state.loopOn = false;
+    else if (!cur || cur.start !== loop.start || cur.end !== loop.end) {
+      const i = state.markers.indexOf(loop.start), j = state.markers.indexOf(loop.end);
+      state.loopOn = true;
+      state.draftLoop = { ...loop };
+      state.markerLoopActive = i >= 0 && j > i;
+      if (state.markerLoopActive) { state.span = j - i; state.markerWinIdx = i; updateSpanSelect(); }
+    }
+    applyEngineParams();
+    updateLoopReadout();
+  },
+  settingsBack: () => applyEngineParams(), // (the count-in, if it's on, takes over the looping again)
+  playFrom(pos) {
+    if (state.playing) state.engine.pause(); // (starting over from another spot)
+    state.engine.seek(pos);
+    updatePlayhead(pos);
+    state.engine.play();
+    if (!state.playing) nowPlaying();
+    return state.audioCtx.currentTime + 0.02; // (the engine starts 20 ms ahead)
+  },
+  trackRow: (i) => trackRow(i),
+  row: (opts) => mixRow(opts),
 });
 
 // Song position you're hearing right now: the engine's reported position runs
@@ -1048,6 +1076,58 @@ function syncTrackHead() {
   sum.textContent = tracksOpen ? '' : `— ${trackSummary()}`;
   sum.title = trackSummary();
 }
+// A mute button, name and volume slider. get() → { volume, muted }.
+function mixRow({ name, get, setVolume, setMuted }) {
+  const group = el(`
+    <div class="trackgroup">
+      <div class="trackrow">
+        <button class="btn mutebtn" title="Mute/unmute"></button>
+        <div class="tname">${escapeHtml(name)}</div>
+        <input type="range" class="tvol" min="0" max="150" step="1" aria-label="${escapeHtml(name)} volume" />
+        <div class="tval mono muted"></div>
+      </div>
+    </div>`);
+  const row = group.querySelector('.trackrow'), slider = group.querySelector('.tvol'), mute = group.querySelector('.mutebtn');
+  group.show = () => {
+    const { volume, muted } = get();
+    row.classList.toggle('muted-row', muted);
+    mute.classList.toggle('on', muted);
+    mute.textContent = muted ? '🔇' : '🔊';
+    slider.value = String(Math.round(volume * 100));
+    group.querySelector('.tval').textContent = `${Math.round(volume * 100)}%`;
+  };
+  slider.addEventListener('input', () => { setVolume(Number(slider.value) / 100); group.show(); });
+  mute.onclick = () => { setMuted(!get().muted); group.show(); };
+  group.show();
+  return group;
+}
+// A stem's row. It can be on the page twice (Tracks, and under a graded take):
+// a change in one shows in the other.
+function trackRow(i) {
+  const changed = () => {
+    document.querySelectorAll(`.trackgroup[data-track="${i}"]`).forEach((g) => g.show());
+    persistTrackMix();
+    prepareBlendSoon(800); // the blend bakes in volumes/mutes
+  };
+  const group = mixRow({
+    name: state.tracks[i].name,
+    get: () => state.tracks[i],
+    setVolume(v) {
+      const t = state.tracks[i];
+      if (t.muted) { t.muted = false; state.engine?.setTrackMuted(i, false); }
+      t.volume = v;
+      state.engine?.setTrackVolume(i, v);
+      changed();
+    },
+    setMuted(m) {
+      state.tracks[i].muted = m;
+      state.engine?.setTrackMuted(i, m);
+      changed();
+    },
+  });
+  group.dataset.track = String(i);
+  return group;
+}
 function renderTrackMix() {
   const box = $('#trackMix');
   if (!box) return;
@@ -1063,41 +1143,7 @@ function renderTrackMix() {
     try { localStorage.setItem('tracksOpen', tracksOpen ? '1' : '0'); } catch {}
     syncTrackHead();
   };
-  state.tracks.forEach((t, i) => {
-    const group = el(`
-      <div class="trackgroup">
-        <div class="trackrow ${t.muted ? 'muted-row' : ''}">
-          <button class="btn mutebtn ${t.muted ? 'on' : ''}" title="Mute/unmute">${t.muted ? '🔇' : '🔊'}</button>
-          <div class="tname">${escapeHtml(t.name)}</div>
-          <input type="range" class="tvol" min="0" max="150" step="1" value="${Math.round(t.volume * 100)}" aria-label="${escapeHtml(t.name)} volume" />
-          <div class="tval mono muted">${Math.round(t.volume * 100)}%</div>
-        </div>
-      </div>`);
-    const row = group.querySelector('.trackrow');
-    const slider = group.querySelector('.tvol');
-    const valEl = group.querySelector('.tval');
-    slider.addEventListener('input', () => {
-      const v = Number(slider.value) / 100;
-      t.volume = v;
-      if (t.muted) { t.muted = false; row.classList.remove('muted-row'); group.querySelector('.mutebtn').classList.remove('on'); group.querySelector('.mutebtn').textContent = '🔊'; }
-      state.engine?.setTrackVolume(i, v);
-      valEl.textContent = `${Math.round(v * 100)}%`;
-      persistTrackMix();
-      prepareBlendSoon(800); // the blend bakes in volumes/mutes
-    });
-    group.querySelector('.mutebtn').onclick = (e) => {
-      t.muted = !t.muted;
-      state.engine?.setTrackMuted(i, t.muted);
-      e.currentTarget.classList.toggle('on', t.muted);
-      e.currentTarget.textContent = t.muted ? '🔇' : '🔊';
-      row.classList.toggle('muted-row', t.muted);
-      persistTrackMix();
-      prepareBlendSoon(800);
-    };
-
-
-    box.appendChild(group);
-  });
+  state.tracks.forEach((_, i) => box.appendChild(trackRow(i)));
   syncTrackHead();
 }
 
@@ -1943,6 +1989,7 @@ function setScoreSync(points) {
 function syncScoreUI() {
   const cfg = scoreCfg();
   const sc = state.score;
+  $('#player').classList.toggle('withscore', !!cfg);
   $('#scoreWrap').classList.toggle('hidden', !cfg);
   $('#scoreBar').classList.toggle('hidden', !cfg);
   $('#scoreName').textContent = cfg ? cfg.name : '';
@@ -2548,7 +2595,8 @@ function sessionAudioPlay() {
     sessionAudio.loop = true;
     // Paused from outside (a call, another app taking the audio, the system):
     // pause our playback too. Our own pauses happen after state.playing = false.
-    sessionAudio.addEventListener('pause', () => { if (state.playing) pausePlayback(); });
+    // (the event comes a little late: ignore it if playback has started again since)
+    sessionAudio.addEventListener('pause', () => { if (state.playing && sessionAudio.paused) pausePlayback(); });
   }
   sessionAudio.play().catch(() => {});
 }

@@ -79,6 +79,8 @@ button { font: inherit; color: inherit; cursor: pointer; }
 /* Waveform */
 .wavewrap { position: relative; background: var(--panel-2); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
 canvas.wave { display: block; width: 100%; height: 150px; touch-action: none; }
+/* with sheet music showing, the music gets the room */
+#player.withscore canvas.wave { height: 50px; }
 .waveloading { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; gap: 8px;
   background: rgba(15, 17, 22, 0.6); color: var(--text); font-size: 14px; border-radius: 12px; }
 .spin { display: inline-block; animation: spin .8s linear infinite; }
@@ -393,3 +395,6 @@ kbd { background: var(--panel-2); border: 1px solid var(--line); border-bottom-w
 /* under each note of the music: timing, then pitch */
 .score-grade { position: absolute; transform: translateX(-50%); font: 700 10px/13px system-ui, -apple-system, "Segoe UI", sans-serif;
   font-style: normal; white-space: nowrap; }
+/* your take over the recording */
+.gradeplay { margin-top: 10px; padding-bottom: 4px; border-bottom: 1px solid var(--line); }
+#gradeMix { margin-top: 6px; }
