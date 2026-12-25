@@ -313,7 +313,7 @@ function render() {
       <button class="btn tbtn" id="markersOpen" title="All markers" aria-label="All markers" aria-haspopup="dialog"><span class="markersicon">${ICON_LIST}<span class="mono" id="markersCount">0</span></span></button>
     </div>
     <div class="grademsg" id="gradeMsg" role="status"></div>
-    <div class="gradewarn hidden" id="gradeWarn"><b>The song was recorded along with your bass.</b> Some of what was graded is the recording. If you use an amp over USB, turn the phone’s Bluetooth off and play the song through the USB device. On speakers, use headphones. Then record again.</div>
+    <div class="gradewarn hidden" id="gradeWarn"><b>The song was recorded along with your bass.</b> It’s in your take too, and any marks are partly about the recording. If you use an amp over USB, turn the phone’s Bluetooth off and play the song through the USB device. On speakers, use headphones. Then record again.</div>
     <div class="loopsizerow">
       ${segLine({ id: 'span', label: `<button class="chip looptoggle" id="loopToggle" title="Loop on/off (L) — loops the marker span at the playhead (or the whole song)">${ICON_LOOP}</button>`, values: [1, 2, 3, 4, 5, 6], min: 1, max: 99, title: 'Loop size (in markers)' })}
     </div>
@@ -680,6 +680,7 @@ async function decodeBlob(blob) {
 
 async function loadSong(song, { autoplay = false } = {}) {
   stopPlayback();
+  grader.reset();
   // Engines set up on the audio render thread, which only runs when the context
   // is active — resume it now (loading is triggered by a user gesture).
   const ctx = ensureAudio();
@@ -782,6 +783,7 @@ async function loadSong(song, { autoplay = false } = {}) {
   updatePlayhead(state.engine.getPosition()); // 0, or marker 1 when the default loop starts there
   setMediaMetadata(song);
   hideWaveLoading();
+  grader.reset();
   loadScore(song); // sheet music, if any (drawn in the background)
 
   if (autoplay) togglePlay();
@@ -1752,7 +1754,7 @@ const scorePos = () => (state.engine ? (state.playing ? heardPosition() : state.
 async function loadScore(song) {
   const gen = ++scoreGen;
   scoreMarksKey = '';
-  grader.reset();
+  grader.scoreChanged();
   state.score = null;
   state.scoreSync = false;
   state.scoreSel = null;

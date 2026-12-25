@@ -385,7 +385,6 @@ kbd { background: var(--panel-2); border: 1px solid var(--line); border-bottom-w
 #gradeRec .ic-recstop, #gradeRec.on .ic-rec { display: none; }
 #gradeRec.on .ic-recstop { display: block; }
 #gradeRec.on { border-color: #ff6b6b; background: rgba(255, 107, 107, 0.18); }
-#gradeRec.cant { opacity: 0.5; }
 .grademsg { font-size: 13px; margin-top: 8px; }
 .grademsg:empty { display: none; }
 .grademsg.busy { color: var(--warn); }

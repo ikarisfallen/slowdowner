@@ -1,6 +1,7 @@
 // Takes: record yourself over the loop (or from the playhead when the loop is
-// off). Each note then gets a mark under the sheet music for its timing, and the
-// take plays along whenever the song does, until the next one replaces it.
+// off). The take then plays along whenever the song does, until the next one
+// replaces it. With synced sheet music and a separate bass track, each note also
+// gets a mark under the music for its timing.
 // Recording lives in grade/recorder.js, the comparison in grade/grade.js (run
 // in a worker); this file is the controls and the bookkeeping between them.
 import { openMic, startRecording, measureDelay } from './grade/recorder.js';
@@ -24,8 +25,9 @@ export function createGrader(app) {
   let mode = 'idle'; // idle | opening | recording | grading | measuring
   let take = null; // while recording: { mic, rec, segments, key, from, offCount, okAt }
   let result = null; // { notes (with m, q; the time round on show), inTime, leak }
-  let message = '', delayMessage = '', need = ''; // (need: the message is about what's missing)
+  let message = '', delayMessage = '';
   let gen = 0; // (a new song makes work in progress void)
+  let scoreRev = 0; // (other sheet music: grading in progress is void, the take isn't)
   const tunings = new Map(); // song id → semitones
   let heardTake = null; // the graded take: { sound (speed → its AudioBuffer, null = failed), span (s of song), level, loop, from, speed, pitch }
   let player = null; // while it plays: { src, gain, ctx, at, pos, speed }
@@ -50,15 +52,14 @@ export function createGrader(app) {
     return last && d[last] ? last : last || Object.keys(d).pop() || 'default';
   };
 
-  // ---- what's needed ----
-  const bassIndex = () => {
-    const i = state.tracks.findIndex((t) => t.stem === 'bass');
-    return i >= 0 ? i : state.tracks.length === 1 ? 0 : -1;
-  };
-  function missing() {
-    if (!state.score) return 'Add the bass line’s sheet music first (Sheet music, below).';
-    if (!state.score.map) return 'Line the sheet music up with the recording first (Sync, above the music).';
-    if (bassIndex() < 0) return 'This song has no separate bass track to compare your timing with.';
+  // ---- what grading needs ----
+  const bassIndex = () => state.tracks.findIndex((t) => t.stem === 'bass');
+  // Why a take over [from, to] can't be graded ('' = it can).
+  function ungradable(from, to) {
+    if (!state.score) return state.song?.settings?.score ? 'the sheet music isn’t loaded' : 'this song has no sheet music';
+    if (!state.score.map) return 'the sheet music isn’t lined up with the recording yet (Sync, above the music)';
+    if (bassIndex() < 0) return 'this song has no separate bass track';
+    if (!songNotes().some((n) => n.t >= from - 0.05 && n.t < to)) return 'the sheet music has no notes here';
     return '';
   }
   // The score's notes with their song times (from the sync points).
@@ -84,15 +85,9 @@ export function createGrader(app) {
 
   async function record() {
     if (mode === 'recording') { app.stopPlayback(); return; }
-    if (mode !== 'idle') return;
-    need = missing();
-    if (need) { setMode('idle', need); return; }
+    if (mode !== 'idle' || !state.engine) return;
     const loop = state.loopOn && state.draftLoop ? { ...state.draftLoop } : null;
     const from = loop ? loop.start : state.engine.getPosition();
-    if (!songNotes().some((n) => n.t >= from - 0.05 && n.t < (loop ? loop.end : Infinity))) {
-      app.toast('The sheet music has no notes here');
-      return;
-    }
     const mine = gen;
     app.stopPlayback();
     clearTake();
@@ -155,7 +150,7 @@ export function createGrader(app) {
   async function finish() {
     if (mode !== 'recording' || !take) return;
     const t = take, mine = gen;
-    setMode('grading', 'Checking your timing…');
+    setMode('grading', 'Getting your take ready…');
     await new Promise((r) => setTimeout(r, 600)); // (the last note is still on its way in)
     take = null;
     let audio;
@@ -169,28 +164,68 @@ export function createGrader(app) {
     }
     if (mine !== gen) return;
     const segments = t.segments.filter((s) => s.end != null && s.end - s.at > 1).map((s) => ({ at: s.at - audio.start, end: s.end - audio.start, pos: s.pos }));
-    if (!segments.length) { setMode('idle', 'That take was too short to grade.'); return; }
+    if (!segments.length) { setMode('idle', 'That take was too short to keep.'); return; }
     let peak = 0;
     for (let i = 0; i < audio.mic.length; i += 3) peak = Math.max(peak, Math.abs(audio.mic[i]));
     if (peak < 0.004) { setMode('idle', 'Hardly any sound came in. Check that the right input is picked and turned up.'); return; }
-    try {
-      const sound = audio.mic.slice(); // (the grader takes the original)
-      const input = gradingInput(t, segments, audio);
-      const { result: r, error } = await runWorker(input.data, input.transfer);
+    const sound = audio.mic.slice(); // (the worker takes the original)
+    const end = Math.max(...segments.map((s) => s.end));
+    const to = t.loop ? t.loop.end : Math.max(...segments.map((s) => s.pos + (s.end - s.at) * t.speed));
+    const { delay, known } = delayFor(t.mic), old = delays()[t.mic.deviceId || 'default'];
+    const level = takeLevel(t.from, to, sound), why = ungradable(t.from, to), rev = scoreRev;
+    let start = null, note = '', leak = null, graded = false;
+    if (!why) {
+      try {
+        const input = gradingInput(t, segments, audio, to);
+        const { result: r, error } = await runWorker(input.data, input.transfer);
+        if (mine !== gen) return;
+        if (error) throw new Error(error);
+        leak = r.leak;
+        tunings.set(state.song.id, r.tuning / 100);
+        if (!r.passes) throw new Error('none of the notes could be matched');
+        if (rev !== scoreRev) throw new Error('the sheet music changed');
+        start = r.starts[showResult(r, input.byId, t.speed)];
+        graded = true;
+      } catch (e) {
+        console.error('Grading failed:', e);
+        if (mine !== gen) return;
+        note = `Couldn’t grade that take: ${e.message}.`;
+      }
+    } else {
+      note = `Not graded: ${why}.`;
+      const { result: r } = await runWorker({ rate: audio.rate, take: audio.mic, out: audio.out }, [audio.mic, audio.out].filter(Boolean).map((x) => x.buffer)).catch(() => ({}));
       if (mine !== gen) return;
-      if (error) throw new Error(error);
-      tunings.set(state.song.id, r.tuning / 100);
-      if (!r.passes) throw new Error('none of the notes could be matched');
-      setMode('idle', input.stale ? `Your measured delay (${input.stale} ms) wasn’t used: the sound now goes to another output. Measure it again (in Tracks) to see early and late properly.` : '');
-      const k = showResult(r, input.byId, t.speed);
-      const own = cutPass(sound, audio.rate, t, r.starts[k], Math.max(...segments.map((s) => s.end)));
-      heardTake = { sound: new Map([[t.speed, own]]), span: t.loop ? t.loop.end - t.loop.start : own.duration * t.speed, level: input.level, loop: t.loop, from: t.from, speed: t.speed, pitch: t.pitch };
-      if (!state.playing) app.moveTo(t.from); // (ready to hear it)
-      sync();
-    } catch (e) {
-      console.error('Grading failed:', e);
-      if (mine === gen) setMode('idle', `Couldn’t grade that take: ${e.message}`);
+      leak = r?.leak;
     }
+    if (!graded) {
+      result = { notes: [], leak };
+      start = passStart(t, segments) + delay;
+    }
+    if (old && !known) note += ` Your measured delay (${Math.round(old.delay * 1000)} ms) wasn’t used: the sound now goes to another output. Measure it again (in Tracks) to get early and late right.`;
+    else if (!known && !graded) note += ' It may play back a little early or late until you measure the delay (in Tracks).';
+    const own = cutPass(sound, audio.rate, t, start, end);
+    heardTake = { sound: new Map([[t.speed, own]]), span: t.loop ? t.loop.end - t.loop.start : own.duration * t.speed, level, loop: t.loop, from: t.from, speed: t.speed, pitch: t.pitch };
+    setMode('idle', note.trim());
+    if (!state.playing) app.moveTo(t.from); // (ready to hear it)
+  }
+
+  // Where in the recording (s, before the delay) the last complete time round begins.
+  function passStart(t, segments) {
+    if (!t.loop) return segments[0].at;
+    const len = (t.loop.end - t.loop.start) / t.speed, rounds = [];
+    for (const s of segments) {
+      for (let at = s.at + (t.loop.start - s.pos) / t.speed; at < s.end - 0.3; at += len) rounds.push({ at, got: Math.min(len, s.end - at) });
+    }
+    const full = Math.max(...rounds.map((r) => r.got));
+    return rounds.filter((r) => r.got >= 0.9 * full).pop()?.at ?? segments[0].at;
+  }
+  // Your take plays back about as loud as the bass track (without one: a bit
+  // under the whole song).
+  function takeLevel(from, to, sound) {
+    const rms = (x) => Math.sqrt(x.reduce((s, v) => s + v * v, 0) / Math.max(1, x.length));
+    const bi = bassIndex(), tracks = bi >= 0 ? [state.tracks[bi]] : state.tracks;
+    const song = Math.hypot(...tracks.map((x) => rms(mono([x.buffer], from, to)))) * (bi >= 0 ? 1 : 0.6);
+    return Math.min(40, Math.max(0.2, song / (rms(sound) || 1)));
   }
 
   const mono = (buffers, t0, t1) => {
@@ -204,9 +239,8 @@ export function createGrader(app) {
     }
     return out;
   };
-  function gradingInput(t, segments, audio) {
+  function gradingInput(t, segments, audio, to) {
     const bi = bassIndex(), bass = state.tracks[bi].buffer, dur = bass.duration;
-    const to = t.loop ? t.loop.end : Math.max(...segments.map((s) => s.pos + (s.end - s.at) * t.speed));
     const refStart = Math.max(0, t.from - 12), refEnd = Math.min(dur, to + 12);
     const ref = mono([bass], refStart, refEnd);
     const all = songNotes(), byId = new Map(all.map((n) => [n.id, n]));
@@ -216,9 +250,6 @@ export function createGrader(app) {
       notes: all.filter((n) => n.t > refStart + 0.3 && n.t < refEnd - 0.3).map(({ id, t: at, d, midi }) => ({ id, t: at, d, midi })),
       delay, delayKnown: known, tuning: tunings.get(state.song.id),
     };
-    // your take plays back about as loud as the bass track
-    const rms = (x) => Math.sqrt(x.reduce((s, v) => s + v * v, 0) / Math.max(1, x.length));
-    const level = Math.min(40, Math.max(0.2, rms(ref) / (rms(audio.mic) || 1)));
     const transfer = [ref.buffer, audio.mic.buffer, ...[audio.tap, audio.out].filter(Boolean).map((x) => x.buffer)];
     if (data.tuning == null) {
       // the band's tuning (the other stems; else the bass itself)
@@ -226,8 +257,7 @@ export function createGrader(app) {
       data.tuningPieces = [0.1, 0.25, 0.4, 0.55, 0.7, 0.85].map((f) => mono(from, f * dur, f * dur + 10));
       transfer.push(...data.tuningPieces.map((x) => x.buffer));
     }
-    const old = delays()[t.mic.deviceId || 'default'];
-    return { data, transfer, byId, level, stale: old && !known ? Math.round(old.delay * 1000) : 0 };
+    return { data, transfer, byId };
   }
   function runWorker(data, transfer) {
     return new Promise((resolve, reject) => {
@@ -359,10 +389,8 @@ export function createGrader(app) {
   function sync() {
     const b = $('#gradeRec');
     if (!b || !takeRow) return;
-    if (need && need !== missing()) { if (message === need) message = ''; need = ''; } // (seen to)
     const rec = mode === 'recording', d = delays()[micId()];
     b.classList.toggle('on', rec);
-    b.classList.toggle('cant', !rec && !!missing()); // (pressing it says what's missing)
     b.disabled = !rec && mode !== 'idle';
     b.setAttribute('aria-label', rec ? 'Stop recording' : 'Record a take');
     $('#gradeMsg').textContent = message;
@@ -450,7 +478,15 @@ export function createGrader(app) {
     if (navigator.mediaDevices?.enumerateDevices) listInputs(micId()).catch(() => {});
     sync();
   }
-  // Another song (or its sheet music changed): drop everything.
+  // Other sheet music for this song: the marks go, the take stays.
+  function scoreChanged() {
+    scoreRev++;
+    if (result) result = { ...result, notes: [] };
+    if (mode === 'idle') message = '';
+    app.getScoreView()?.setGrades(null);
+    sync();
+  }
+  // Another song: drop everything.
   function reset() {
     gen++;
     if (take) { take.rec.stop().catch(() => {}); take.mic.close(); take = null; }
@@ -462,5 +498,5 @@ export function createGrader(app) {
     app.getScoreView()?.setGrades(null);
     sync();
   }
-  return { init, sync, reset, check, started, paused, finish, interrupt, mix, get hasTake() { return !!heardTake; } };
+  return { init, sync, reset, scoreChanged, check, started, paused, finish, interrupt, mix, get hasTake() { return !!heardTake; } };
 }
