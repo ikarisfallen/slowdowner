@@ -307,7 +307,7 @@ function render() {
           <select id="gradeMic" class="eqselect hidden" aria-label="Input to record"></select>
         </div>
         <div class="grademsg" id="gradeMsg" role="status"></div>
-        <div class="gradehint muted" id="gradeHint">Plays the loop with a count-in and records you playing along, then compares each note with the recording. Wear closed headphones so only you are recorded. The recording stays on this device.</div>
+        <div class="gradehint muted" id="gradeHint">Plays the loop with a count-in and records you playing along, then shows how early or late each note is against the recording. Wear closed headphones so only you are recorded. The recording stays on this device.</div>
         <div id="gradeResult" class="hidden"></div>
       </div>
     </div>

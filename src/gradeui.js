@@ -1,5 +1,5 @@
 // "Grade my playing": record yourself over the loop (or from the playhead when
-// the loop is off), then see how each note's timing and pitch compare.
+// the loop is off), then see how each note's timing compares.
 // Recording lives in grade/recorder.js, the comparison in grade/grade.js (run
 // in a worker); this file is the panel and the bookkeeping between them.
 import { openMic, startRecording, measureDelay } from './grade/recorder.js';
@@ -12,10 +12,7 @@ export const IN_TIME = 30; // ms, at full speed
 export const inTime = (speed) => Math.round(Math.min(60, Math.max(IN_TIME, IN_TIME / (speed || 1))));
 // In a word: how a percentage reads.
 const verdict = (p) => (p >= 85 ? 'Locked in' : p >= 65 ? 'Solid' : p >= 40 ? 'Getting there' : 'Loose');
-export const IN_TUNE = 20; // cents
 const MAX_TAKE = 300; // s
-const NAMES = ['C', 'C♯', 'D', 'E♭', 'E', 'F', 'F♯', 'G', 'A♭', 'A', 'B♭', 'B'];
-const noteName = (midi) => NAMES[((midi % 12) + 12) % 12];
 const median = (a) => { const s = a.slice().sort((x, y) => x - y); return s.length ? s[s.length >> 1] : null; };
 const pct = (a, ok) => Math.round((100 * a.filter(ok).length) / a.length);
 
@@ -96,7 +93,7 @@ export function createGrader(app) {
     try {
       mic = await openInput();
       const tap = state.engine?.tracks[bassIndex()]?.engine.outputNode || null;
-      const rec = await startRecording(state.audioCtx, mic, tap);
+      const rec = await startRecording(state.audioCtx, mic, tap, state.limiter);
       if (mine !== gen) { mic.close(); rec.stop().catch(() => {}); return; }
       take = { mic, rec, loop, from, segments: [], key: settingsKey(), offCount: 0, okAt: 0, speed: state.speed, pitch: state.pitch, ctx: state.audioCtx };
       setMode('recording', loop ? 'Recording: play along as many times round as you like, then stop.' : 'Recording: play along, then stop.');
@@ -202,14 +199,14 @@ export function createGrader(app) {
     const all = songNotes(), byId = new Map(all.map((n) => [n.id, n]));
     const { delay, known } = delayFor(t.mic);
     const data = {
-      rate: audio.rate, ref, refStart, take: audio.mic, tap: audio.tap, segments, loop: t.loop, speed: t.speed, pitch: t.pitch,
+      rate: audio.rate, ref, refStart, take: audio.mic, tap: audio.tap, out: audio.out, segments, loop: t.loop, speed: t.speed, pitch: t.pitch,
       notes: all.filter((n) => n.t > refStart + 0.3 && n.t < refEnd - 0.3).map(({ id, t: at, d, midi }) => ({ id, t: at, d, midi })),
       delay, delayKnown: known, tuning: tunings.get(state.song.id),
     };
     // your take plays back about as loud as the bass track
     const rms = (x) => Math.sqrt(x.reduce((s, v) => s + v * v, 0) / Math.max(1, x.length));
     const level = Math.min(40, Math.max(0.2, rms(ref) / (rms(audio.mic) || 1)));
-    const transfer = [ref.buffer, audio.mic.buffer, ...(audio.tap ? [audio.tap.buffer] : [])];
+    const transfer = [ref.buffer, audio.mic.buffer, ...[audio.tap, audio.out].filter(Boolean).map((x) => x.buffer)];
     if (data.tuning == null) {
       // the band's tuning (the other stems; else the bass itself)
       const band = state.tracks.filter((_, i) => i !== bi).map((x) => x.buffer), from = band.length ? band : [bass];
@@ -397,71 +394,36 @@ export function createGrader(app) {
   const shownNotes = () => (shown === 'all' ? result.notes : result.passes.find((p) => p.k === shown)?.notes || []);
 
   function summary(notes) {
-    const dts = notes.filter((n) => n.dt != null).map((n) => n.dt), cs = notes.filter((n) => n.cents != null).map((n) => n.cents);
+    const dts = notes.filter((n) => n.dt != null).map((n) => n.dt);
     const count = (s) => notes.filter((n) => n.status === s).length;
     return {
-      n: notes.length, wrong: count('wrong'), missed: count('missed'), dts, cs,
+      n: notes.length, missed: count('missed'), dts,
       time: dts.length ? pct(dts, (d) => Math.abs(d) <= result.inTime) : null,
-      tune: cs.length ? pct(cs, (c) => Math.abs(c) <= IN_TUNE) : null,
     };
   }
-  // Notes that keep coming out the same way: "A♭ tends 18 cents sharp".
-  function habits() {
-    const by = new Map();
-    for (const n of result.notes) {
-      if (n.cents == null) continue;
-      const k = ((n.midi % 12) + 12) % 12;
-      by.set(k, [...(by.get(k) || []), n.cents]);
-    }
-    return [...by].map(([k, c]) => ({ k, n: c.length, c: median(c) })).filter((h) => h.n >= 3 && Math.abs(h.c) >= 12)
-      .sort((a, b) => Math.abs(b.c) - Math.abs(a.c)).slice(0, 3)
-      .map((h) => `${NAMES[h.k]} ${Math.round(Math.abs(h.c))} cents ${h.c > 0 ? 'sharp' : 'flat'}`);
-  }
-
-  // Where the recording itself plays something other than the music says.
-  function disagreements() {
-    const seen = new Map();
-    for (const n of result.notes) if (n.stem != null) seen.set(n.id, n);
-    const bars = state.score?.parsed.bars || [];
-    const list = [...seen.values()].map((n) => `bar ${bars.find((b) => b.m === n.m)?.label ?? n.m + 1} (${noteName(n.stem)}, written ${noteName(n.midi)})`);
-    return list.length > 4 ? [...list.slice(0, 4), `${list.length - 4} more`] : list;
-  }
-
   function drawResult() {
     const box = $('#gradeResult');
     box.classList.toggle('hidden', !result);
     if (!result) { box.innerHTML = ''; return; }
     const s = summary(shownNotes()), row = (name, big, text) => `<div class="graderow"><span class="muted">${name}</span><b>${big}</b><span>${text}</span></div>`;
-    const avgT = median(s.dts), avgC = median(s.cs), lines = [];
+    const avgT = median(s.dts), lines = [];
     if (s.time != null) {
       const lean = !result.delayKnown ? 'compared with your own average'
         : Math.abs(avgT) < 5 ? 'right on the recording’s time overall' : `${Math.round(Math.abs(avgT))} ms ${avgT > 0 ? 'late' : 'early'} overall`;
       lines.push(row('Timing', `${s.time}%`, `<b class="verdict">${verdict(s.time)}</b> · within ${result.inTime} ms · ${lean} · ${s.dts.length} of ${s.n} notes timed`));
     } else lines.push(row('Timing', '–', 'no note starts were clear enough'));
-    if (s.tune != null) {
-      const lean = Math.abs(avgC) < 4 ? 'in tune overall' : `${Math.round(Math.abs(avgC))} cents ${avgC > 0 ? 'sharp' : 'flat'} overall`;
-      const rec = shownNotes().filter((n) => n.stemCents != null).map((n) => n.stemCents);
-      const word = s.tune < 65 && rec.length >= 5 && s.tune >= pct(rec, (c) => Math.abs(c) <= IN_TUNE) - 5 ? 'Matches the record' : verdict(s.tune).replace('Locked in', 'In tune');
-      lines.push(row('Pitch', `${s.tune}%`, `<b class="verdict">${word}</b> · within ${IN_TUNE} cents · ${lean} · ${s.cs.length} of ${s.n} notes measured`));
-    } else lines.push(row('Pitch', '–', 'no pitch was clear enough'));
-    lines.push(row('Notes', `${s.n - s.wrong - s.missed}/${s.n}`, [s.missed && `${s.missed} not heard`, s.wrong && `${s.wrong} different from the music`].filter(Boolean).join(' · ') || 'all there'));
-    // (players wander off pitch on records too: something to measure yourself against)
-    const theirs = shownNotes().filter((n) => n.stemCents != null).map((n) => n.stemCents);
-    if (theirs.length >= 5) lines.push(`<div class="gradenote">For comparison, the bass on the recording is within ${IN_TUNE} cents on ${pct(theirs, (c) => Math.abs(c) <= IN_TUNE)}% of these notes.</div>`);
-    const h = habits();
-    if (h.length) lines.push(`<div class="gradenote">Tends to be off: ${h.join(', ')}</div>`);
-    const dis = disagreements();
-    if (dis.length) lines.push(`<div class="gradenote">The recording seems to play a different note from the music in ${dis.join(', ')}. Either one counts as right.</div>`);
-    if (s.missed > 0.5 * s.n) lines.push('<div class="gradenote">More than half the notes weren’t heard. The input may be too quiet, or picking up the song.</div>');
+    lines.push(row('Notes', `${s.n - s.missed}/${s.n}`, s.missed ? `${s.missed} not heard` : 'all heard'));
+    if (s.missed > 0.5 * s.n) lines.push(`<div class="gradenote">More than half the notes weren’t heard. The input may be too quiet${result.leak ? ', or drowned out by the song' : ''}.</div>`);
     if (result.match != null && result.match < 0.3) lines.push('<div class="gradenote">The playback was hard to line up here, so timing may be off by a few hundredths of a second.</div>');
     if (!result.delayKnown) lines.push('<div class="gradenote">Early or late overall isn’t known until you measure the delay.</div>');
     const chip = (v, label) => `<button class="chip${shown === v ? ' on' : ''}" data-pass="${v}">${label}</button>`;
     const chips = result.passes.length > 1
-      ? `<div class="gradepasses"><span class="muted">Each time round (timing · pitch)</span>${result.passes.map((p) => { const q = summary(p.notes); return chip(p.k, `${p.k + 1}${p.partial ? ' (part)' : ''}: ${q.time ?? '–'}% · ${q.tune ?? '–'}%`); }).join('')}${chip('all', 'All')}</div>` : '';
+      ? `<div class="gradepasses"><span class="muted">Timing, each time round</span>${result.passes.map((p) => { const q = summary(p.notes); return chip(p.k, `${p.k + 1}${p.partial ? ' (part)' : ''}: ${q.time ?? '–'}%`); }).join('')}${chip('all', 'All')}</div>` : '';
     const on = mode === 'listening';
     const play = `<div class="gradeplay"><button class="btn${on ? ' on' : ''}" id="gradePlay" title="Hear your take together with the recording">${on ? '■ Stop' : '▶ Play my take with the recording'}</button><div id="gradeMix"></div></div>`;
-    box.innerHTML = `${chips}${play}${lines.join('')}
-      <div class="gradelegend muted">On the music, top row: timing in ms (+ late, − early). Bottom row: pitch in cents (♯ sharp, ♭ flat). <i class="g-good">●</i> good, <i class="g-unsure">?</i> couldn’t tell, <i class="g-bad">✕</i> not heard, a red letter is the note heard instead.</div>
+    const warn = result.leak ? `<div class="gradewarn"><b>The song was recorded along with your bass.</b> These grades may be too good: some of what was heard is the recording. If you use an amp over USB, turn the phone’s Bluetooth off and play the song through the USB device. On speakers, use headphones. Then record again.</div>` : '';
+    box.innerHTML = `${warn}${chips}${play}${lines.join('')}
+      <div class="gradelegend muted">Under the music: how many ms late (+) or early (−). <i class="g-good">●</i> on time, <i class="g-unsure">?</i> couldn’t tell, <i class="g-bad">✕</i> not heard.</div>
       <button class="btn ghost" id="gradeClear">Clear the grades</button>`;
     box.querySelectorAll('[data-pass]').forEach((b) => (b.onclick = () => {
       shown = b.dataset.pass === 'all' ? 'all' : Number(b.dataset.pass);
@@ -491,13 +453,11 @@ export function createGrader(app) {
     for (const n of shownNotes()) by.set(n.id, [...(by.get(n.id) || []), n]);
     const tags = [];
     for (const list of by.values()) {
-      const { m, mq } = list[0], dt = median(list.filter((n) => n.dt != null).map((n) => n.dt)), cents = median(list.filter((n) => n.cents != null).map((n) => n.cents));
+      const { m, mq } = list[0], dt = median(list.filter((n) => n.dt != null).map((n) => n.dt));
       const most = (s) => list.filter((n) => n.status === s).length > list.length / 2;
       if (most('missed')) { tags.push({ m, q: mq, rows: [{ text: '✕', cls: 'g-bad' }] }); continue; }
       const time = dt == null ? { text: '?', cls: 'g-unsure' } : Math.abs(dt) <= result.inTime ? { text: '●', cls: 'g-good' } : { text: `${dt > 0 ? '+' : '−'}${Math.round(Math.abs(dt))}`, cls: 'g-off' };
-      const tune = most('wrong') ? { text: noteName(list.find((n) => n.status === 'wrong').heard), cls: 'g-bad' }
-        : cents == null ? { text: '?', cls: 'g-unsure' } : Math.abs(cents) <= IN_TUNE ? { text: '●', cls: 'g-good' } : { text: `${cents > 0 ? '♯' : '♭'}${Math.round(Math.abs(cents))}`, cls: 'g-off' };
-      tags.push({ m, q: mq, rows: [time, tune] });
+      tags.push({ m, q: mq, rows: [time] });
     }
     view.setGrades(tags);
   }

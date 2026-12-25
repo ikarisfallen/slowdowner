@@ -20,7 +20,7 @@
 // is placed between the notes' drawn positions (so it lands on each note when
 // it sounds, whatever the spacing).
 
-const GRADES_H = 28; // room for the two rows of grades (timing, pitch)
+const GRADES_H = 15; // room for the row of grades (timing)
 const LINES_PER_CHUNK = 8;
 const KEEP_CHUNKS = 6;
 const SHOWN_LINES = 2.5;

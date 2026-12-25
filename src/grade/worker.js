@@ -1,12 +1,14 @@
 // Runs the grading off the main thread (a few seconds of number crunching).
 import { gradeTake, songTuning } from './grade.js';
+import { songInTake } from './leak.js';
 
 self.onmessage = (e) => {
   try {
-    const { tuningPieces, ...input } = e.data;
+    const { tuningPieces, out, ...input } = e.data;
     // (worked out once per song: the page hands it back next time)
     if (tuningPieces) input.tuning = songTuning(tuningPieces, input.rate);
-    self.postMessage({ result: gradeTake(input) });
+    const leak = out && songInTake(input.take, out, input.rate); // the song, recorded along with you
+    self.postMessage({ result: { ...gradeTake(input), leak } });
   } catch (err) {
     self.postMessage({ error: String(err?.message || err) });
   }

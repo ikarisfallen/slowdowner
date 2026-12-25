@@ -19,7 +19,7 @@ const DEFAULTS = {
 
 const hzToMidi = (hz) => 69 + 12 * Math.log2(hz / 440);
 
-function makeFFT(n) {
+export function makeFFT(n) {
   const levels = Math.round(Math.log2(n));
   const cos = new Float64Array(n / 2), sin = new Float64Array(n / 2);
   for (let i = 0; i < n / 2; i++) {

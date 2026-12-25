@@ -10,18 +10,19 @@ class TakeRecorder extends AudioWorkletProcessor {
     this.fresh();
     this.port.onmessage = () => { this.send(); this.port.postMessage({ done: true }); this.on = false; };
   }
-  fresh() { this.n = 0; this.a = new Float32Array(4096); this.b = new Float32Array(4096); this.tap = new Float32Array(4096); }
+  fresh() { this.n = 0; this.a = new Float32Array(4096); this.b = new Float32Array(4096); this.tap = new Float32Array(4096); this.out = new Float32Array(4096); }
   send() {
     if (!this.n) return;
-    this.port.postMessage({ frame: this.frame, n: this.n, a: this.a, b: this.b, tap: this.tap }, [this.a.buffer, this.b.buffer, this.tap.buffer]);
+    this.port.postMessage({ frame: this.frame, n: this.n, a: this.a, b: this.b, tap: this.tap, out: this.out }, [this.a.buffer, this.b.buffer, this.tap.buffer, this.out.buffer]);
     this.fresh();
   }
-  process([mic, tap]) {
+  process([mic, tap, out]) {
     if (!this.on) return false;
     if (!this.n) this.frame = currentFrame;
     if (mic[0]) this.a.set(mic[0], this.n);
     if (mic[1]) this.b.set(mic[1], this.n);
     for (const ch of tap) for (let i = 0; i < ch.length; i++) this.tap[this.n + i] += ch[i] / tap.length;
+    for (const ch of out) for (let i = 0; i < ch.length; i++) this.out[this.n + i] += ch[i] / out.length;
     this.n += 128;
     if (this.n >= 4096) this.send();
     return true;
@@ -55,10 +56,11 @@ export async function openMic(deviceId) {
 }
 
 // Start recording: stop() resolves { start (audio-clock s of the first sample),
-// rate, mic, tap }, mono at the context's rate.
-export async function startRecording(ctx, mic, tapNode) {
+// rate, mic, tap, out }, mono at the context's rate. tapNode: the app's bass;
+// outNode: everything the app plays.
+export async function startRecording(ctx, mic, tapNode, outNode = null) {
   await loadWorklet(ctx);
-  const node = new AudioWorkletNode(ctx, 'take-recorder', { numberOfInputs: 2, numberOfOutputs: 1 });
+  const node = new AudioWorkletNode(ctx, 'take-recorder', { numberOfInputs: 3, numberOfOutputs: 1 });
   const src = ctx.createMediaStreamSource(mic.stream);
   const chunks = [];
   let finished;
@@ -66,10 +68,12 @@ export async function startRecording(ctx, mic, tapNode) {
   node.port.onmessage = (e) => (e.data.done ? finished() : chunks.push(e.data));
   src.connect(node, 0, 0);
   tapNode?.connect(node, 0, 1);
+  outNode?.connect(node, 0, 2);
   node.connect(ctx.destination); // (silent; keeps it running)
   const release = () => {
     try { src.disconnect(); } catch {}
     try { tapNode?.disconnect(node); } catch {}
+    try { outNode?.disconnect(node); } catch {}
     try { node.disconnect(); } catch {}
   };
   return {
@@ -86,7 +90,7 @@ export async function startRecording(ctx, mic, tapNode) {
       };
       const loud = (key) => chunks.reduce((s, c) => { for (let i = 0; i < c.n; i += 4) s += c[key][i] ** 2; return s; }, 0);
       // an audio interface's second input: use whichever one you're plugged into
-      return { start: first / ctx.sampleRate, rate: ctx.sampleRate, mic: join(loud('b') > loud('a') ? 'b' : 'a'), tap: tapNode ? join('tap') : null };
+      return { start: first / ctx.sampleRate, rate: ctx.sampleRate, mic: join(loud('b') > loud('a') ? 'b' : 'a'), tap: tapNode ? join('tap') : null, out: outNode ? join('out') : null };
     },
   };
 }
