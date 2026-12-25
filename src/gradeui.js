@@ -5,6 +5,7 @@
 // in a worker); this file is the controls and the bookkeeping between them.
 import { openMic, startRecording, measureDelay } from './grade/recorder.js';
 import { scoreNotes } from './score.js';
+import { stretchBuffer } from './engines/stretch-buffer.js';
 
 export const IN_TIME = 30; // ms, at full speed
 // Slowed down, the beats are further apart and the same slip is a smaller part
@@ -12,6 +13,7 @@ export const IN_TIME = 30; // ms, at full speed
 // stop sounding together).
 export const inTime = (speed) => Math.round(Math.min(60, Math.max(IN_TIME, IN_TIME / (speed || 1))));
 const MAX_TAKE = 300; // s
+const KEEP_SPEEDS = 5; // how many speeds of a take to keep ready
 const median = (a) => { const s = a.slice().sort((x, y) => x - y); return s.length ? s[s.length >> 1] : null; };
 
 // app: { state, getScoreView, startPlayback(from), stopPlayback(), graphPosition(), outputDelay(), toast,
@@ -25,8 +27,9 @@ export function createGrader(app) {
   let message = '', delayMessage = '', need = ''; // (need: the message is about what's missing)
   let gen = 0; // (a new song makes work in progress void)
   const tunings = new Map(); // song id → semitones
-  let heardTake = null; // the graded take: { buffer, span (s), level, loop, from, speed, pitch, key }
-  let player = null; // while it plays: { src, gain, ctx, at, pos }
+  let heardTake = null; // the graded take: { sound (speed → its AudioBuffer, null = failed), span (s of song), level, loop, from, speed, pitch }
+  let player = null; // while it plays: { src, gain, ctx, at, pos, speed }
+  let making = false, makeTimer = 0; // (its sound at another speed)
   let okAt = 0, offCount = 0; // (when it was last seen in step with the song)
   const mix = { volume: Number(localStorage.getItem('takeVolume') ?? 1), muted: false }; // how loud your take plays
   let takeRow = null;
@@ -180,7 +183,8 @@ export function createGrader(app) {
       if (!r.passes) throw new Error('none of the notes could be matched');
       setMode('idle', input.stale ? `Your measured delay (${input.stale} ms) wasn’t used: the sound now goes to another output. Measure it again (in Tracks) to see early and late properly.` : '');
       const k = showResult(r, input.byId, t.speed);
-      heardTake = { ...cutPass(sound, audio.rate, t, r.starts[k], Math.max(...segments.map((s) => s.end))), level: input.level, loop: t.loop, from: t.from, speed: t.speed, pitch: t.pitch, key: t.key };
+      const own = cutPass(sound, audio.rate, t, r.starts[k], Math.max(...segments.map((s) => s.end)));
+      heardTake = { sound: new Map([[t.speed, own]]), span: t.loop ? t.loop.end - t.loop.start : own.duration * t.speed, level: input.level, loop: t.loop, from: t.from, speed: t.speed, pitch: t.pitch };
       if (!state.playing) app.moveTo(t.from); // (ready to hear it)
       sync();
     } catch (e) {
@@ -237,33 +241,52 @@ export function createGrader(app) {
   // ---- playing it back ----
   // The take goes along with the song: each time the player starts (play, after
   // a count-in, a jump) it starts from the same spot at the same moment, as long
-  // as the speed, pitch and loop are the ones it was recorded with.
+  // as the pitch and loop are the ones it was recorded with. At another speed it's
+  // slowed down or sped up like the song (made once per speed, see prepare).
   function cutPass(audio, rate, t, start, end) { // the time round that's on show
     const span = t.loop ? (t.loop.end - t.loop.start) / t.speed : end - start + 0.5;
     const buffer = new AudioBuffer({ length: Math.round(span * rate), sampleRate: rate }), out = buffer.getChannelData(0);
     const a = Math.round(start * rate), fade = Math.round(0.005 * rate), len = Math.min(out.length, audio.length - a);
     for (let j = Math.max(0, -a); j < len; j++) out[j] = audio[a + j] * Math.min(1, j / fade, (len - j) / fade);
-    return { buffer, span };
+    return buffer;
   }
-  const fits = () => !!heardTake && heardTake.key === settingsKey();
+  const takeKey = (pitch, loop) => JSON.stringify([pitch, loop || null]);
+  const settingsFit = () => !!heardTake && takeKey(heardTake.pitch, heardTake.loop) === takeKey(state.pitch, state.loopOn && state.draftLoop);
+  const fits = () => settingsFit() && !!heardTake.sound.get(state.speed);
+  // Get the take ready for the speed that's set (once you've stopped changing it).
+  function prepare() {
+    clearTimeout(makeTimer);
+    if (making || !settingsFit() || heardTake.sound.has(state.speed)) return;
+    makeTimer = setTimeout(async () => {
+      const T = heardTake, speed = state.speed;
+      if (making || !T || T.sound.has(speed)) return;
+      making = true;
+      let made = null;
+      try { made = await stretchBuffer(T.sound.get(T.speed), speed / T.speed); } catch (e) { console.error('The take at another speed failed:', e); }
+      making = false;
+      T.sound.set(speed, made);
+      for (const k of T.sound.keys()) if (T.sound.size > KEEP_SPEEDS && k !== T.speed && k !== state.speed) T.sound.delete(k);
+      sync(); // (and on to the next, if the speed changed meanwhile)
+    }, 200);
+  }
   const takeGain = () => (mix.muted ? 0 : mix.volume * (heardTake?.level ?? 1));
   const takeStart = () => (heardTake.loop ? heardTake.loop.start : heardTake.from);
-  const takeEnd = () => (heardTake.loop ? heardTake.loop.end : heardTake.from + heardTake.span * heardTake.speed);
+  const takeEnd = () => (heardTake.loop ? heardTake.loop.end : heardTake.from + heardTake.span);
 
   function startTake(at, pos) {
     dropPlayer();
     const ctx = state.audioCtx;
     okAt = at; offCount = 0;
     if (!ctx || !fits() || pos >= takeEnd() - 0.05) return;
-    const lead = (takeStart() - pos) / heardTake.speed; // (an intro before the loop)
+    const lead = (takeStart() - pos) / state.speed; // (an intro before the loop)
     const src = ctx.createBufferSource(), gain = ctx.createGain();
-    src.buffer = heardTake.buffer;
+    src.buffer = heardTake.sound.get(state.speed);
     src.loop = !!heardTake.loop;
     gain.gain.value = takeGain();
     src.connect(gain);
     gain.connect(state.gain); // (after the EQ: that's for the song)
     src.start(at + Math.max(0, lead), Math.max(0, -lead));
-    const me = { src, gain, ctx, at, pos };
+    const me = { src, gain, ctx, at, pos, speed: state.speed };
     player = me;
     src.onended = () => { if (player === me) dropPlayer(); };
   }
@@ -274,17 +297,17 @@ export function createGrader(app) {
     try { p.src.stop(); } catch {}
     try { p.src.disconnect(); p.gain.disconnect(); } catch {}
   }
-  // Every frame: after a jump, or back on the take's own settings, start the two
+  // Every frame: after a jump, another speed, or back on the take's loop, start the two
   // together again. (Out of place for a moment is only a late position report.)
   function follow() {
-    if (player && (player.ctx !== state.audioCtx || !fits())) dropPlayer();
+    if (player && (player.ctx !== state.audioCtx || player.speed !== state.speed || !fits())) dropPlayer();
     if (!state.playing || !fits() || app.countingIn()) return;
     const now = app.graphPosition(), clock = state.audioCtx.currentTime, start = takeStart(), end = takeEnd();
     let off = 0;
     if (player) {
       const t = clock - player.at;
       if (t < 0.3) return;
-      let want = player.pos + t * heardTake.speed;
+      let want = player.pos + t * player.speed;
       if (heardTake.loop && want > end) want = start + ((want - start) % (end - start));
       off = Math.abs(now - want);
       if (heardTake.loop) off = Math.min(off, Math.abs(end - start - off));
@@ -350,10 +373,25 @@ export function createGrader(app) {
     $('#delayMsg').classList.toggle('busy', mode === 'measuring');
     $('#gradeDelay').disabled = $('#gradeMic').disabled = mode !== 'idle';
     const T = heardTake;
-    takeRow.classList.toggle('notake', !fits());
+    prepare();
+    takeRow.classList.toggle('notake', !settingsFit());
+    // the tempo it was recorded at: under its name, and a red dot on the speed keypad
+    const pct = T ? Math.round(T.speed * 100) : null, tempo = takeRow.querySelector('.taketempo');
+    tempo.textContent = T ? `${pct}%` : '';
+    tempo.title = T ? `Recorded at ${pct}% speed` : '';
+    tempo.classList.toggle('busy', settingsFit() && !T.sound.has(state.speed)); // (being made for this speed)
+    let preset = false;
+    for (const k of document.querySelectorAll('[data-speed]')) {
+      const here = Number(k.dataset.speed) === pct;
+      preset ||= here;
+      k.classList.toggle('taken', here);
+      k.title = here ? 'Your take was recorded at this speed' : '';
+    }
+    $('#speedField').classList.toggle('taken', !!T && !preset && state.speed === T.speed);
     takeRow.querySelector('.takedel').disabled = !T;
-    takeRow.querySelector('.takenote').textContent = !T ? 'No take recorded yet' : fits() ? ''
-      : `Recorded at ${Math.round(T.speed * 100)}% speed${T.pitch ? `, pitch ${T.pitch > 0 ? '+' : ''}${T.pitch}` : ''}, ${T.loop ? `loop ${app.fmt(T.loop.start)}–${app.fmt(T.loop.end)}` : 'loop off'}. Set that again to hear it.`;
+    takeRow.querySelector('.takenote').textContent = !T ? 'No take recorded yet'
+      : settingsFit() ? (T.sound.get(state.speed) === null ? 'Couldn’t play your take at this speed.' : '')
+      : `Recorded ${T.pitch || state.pitch ? `at pitch ${T.pitch > 0 ? '+' : ''}${T.pitch}, ` : ''}${T.loop ? `with the loop ${app.fmt(T.loop.start)}–${app.fmt(T.loop.end)}` : 'with the loop off'}. Set that again to hear it.`;
     app.mixChanged();
   }
 
@@ -395,7 +433,9 @@ export function createGrader(app) {
       setVolume: (v) => { mix.volume = v; mix.muted = false; localStorage.setItem('takeVolume', String(v)); setGain(); },
       setMuted: (m) => { mix.muted = m; setGain(); },
     });
-    const del = document.createElement('button'), note = document.createElement('div');
+    const del = document.createElement('button'), note = document.createElement('div'), tempo = document.createElement('small');
+    tempo.className = 'taketempo mono';
+    takeRow.querySelector('.tname').append(tempo);
     del.className = 'iconbtn takedel';
     del.title = 'Delete the take and its marks';
     del.textContent = '✕';

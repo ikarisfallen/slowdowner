@@ -402,6 +402,15 @@ kbd { background: var(--panel-2); border: 1px solid var(--line); border-bottom-w
 .trackgroup.notake .trackrow > :not(.takedel) { opacity: 0.5; }
 .takedel { min-width: 34px; min-height: 34px; padding: 4px; }
 .takedel:disabled { opacity: 0.3; cursor: default; }
+.taketempo { display: block; font-size: 12px; line-height: 1.3; color: var(--muted); }
+.taketempo:empty { display: none; }
+.taketempo::before { content: ''; display: inline-block; width: 7px; height: 7px; margin-right: 5px; border-radius: 50%; background: #ff6b6b; }
+.taketempo.busy::before { animation: takebusy 0.8s ease-in-out infinite alternate; }
+@keyframes takebusy { to { opacity: 0.15; } }
+/* the speed your take was recorded at */
+#speedSeg .taken { position: relative; }
+#speedSeg .taken::after { content: ''; position: absolute; top: 5px; right: 5px; width: 7px; height: 7px; border-radius: 50%; background: #ff6b6b; pointer-events: none; }
+#speedSeg #speedField.taken::after { right: auto; left: 5px; }
 .takenote { font-size: 12px; padding: 0 0 4px 52px; }
 .takenote:empty { display: none; }
 .trackbody .eqctl, .trackbody .delayctl { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line); }
