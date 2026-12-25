@@ -891,11 +891,22 @@ function checkCountIn() {
 }
 
 // ---------- transport ----------
-function updatePlayhead(pos) {
+// Go to `pos`: the song, the waveform and the sheet music together. Every jump
+// (a tap on either, the markers, back / forward …) comes through here.
+let jumped = null; // the last one: { pos, at, until }
+function jumpTo(pos) {
+  if (!state.engine) return;
+  state.engine.seek(pos);
+  const now = performance.now();
+  jumped = { pos, at: now, until: now + 1000 * ((state.engine.latency || 0) + outputDelay() + 0.1) };
+  wave.release();
+  updatePlayhead(pos, true);
+}
+function updatePlayhead(pos, jump = false) {
   wave.setState({ position: pos });
   $('#curTime').textContent = fmt(pos);
   updateDeleteCurrentBtn();
-  if (state.score) updateScoreCursor(state.playing && !countIn.active ? heardPosition() : pos);
+  if (state.score) updateScoreCursor(state.playing && !countIn.active && !jump ? heardPosition() : pos, jump);
 }
 function updateZoomReadout() {
   const z = wave ? wave.zoom : 1;
@@ -913,8 +924,7 @@ function loop(ts) {
   updatePlayhead(countIn.active ? state.engine.getPosition() : pos);
   if (!state.loopOn && state.buffer && pos >= state.buffer.duration - 0.02) {
     pausePlayback();
-    state.engine.seek(0);
-    updatePlayhead(0);
+    jumpTo(0);
     return;
   }
   raf = requestAnimationFrame(loop);
@@ -994,12 +1004,11 @@ const grader = createGrader({
   toast,
   fmt,
   countingIn: () => countIn.active,
-  moveTo(pos) { state.engine?.seek(pos); updatePlayhead(pos); },
+  moveTo: (pos) => jumpTo(pos),
   // start again from `pos`, the song and the take together
   restartAt(pos) {
     state.engine.pause();
-    state.engine.seek(pos);
-    updatePlayhead(pos);
+    jumpTo(pos);
     state.engine.play();
     grader.started(state.audioCtx.currentTime + 0.02, pos);
   },
@@ -1022,8 +1031,11 @@ function heardPosition() {
   const lat = state.engine.latency || 0;
   const raw = state.engine.getPosition();
   const t = raw - lat / 2 - (lat / 2) * state.speed + 0.015 * state.speed - outputDelay() * state.speed;
+  const now = performance.now();
+  // just after a jump: from there on (not the end of the loop, nor where it was before)
+  if (jumped && now < jumped.until) return Math.max(jumped.pos, Math.min(t, jumped.pos + ((now - jumped.at) / 1000) * state.speed));
   const loop = state.loopOn ? state.draftLoop : null;
-  if (performance.now() < countIn.until) return loop ? Math.max(loop.start, t) : t; // (just after a count-in: the loop's start)
+  if (now < countIn.until) return loop ? Math.max(loop.start, t) : t; // (just after a count-in: the loop's start)
   if (loop && raw >= loop.start && t < loop.start && loop.end > loop.start) return Math.max(loop.start, loop.end - (loop.start - t));
   return t;
 }
@@ -1035,8 +1047,7 @@ function stopPlayback() {
 function nudge(delta) {
   if (!state.engine) return;
   const p = Math.max(0, Math.min(state.engine.getPosition() + delta, state.buffer?.duration || 0));
-  state.engine.seek(p);
-  updatePlayhead(p);
+  jumpTo(p);
 }
 
 // ---------- controls ----------
@@ -1377,8 +1388,7 @@ function jumpMarker(dir) {
   if (dir > 0) target = state.markers.find((m) => m > pos + eps);
   else { const before = state.markers.filter((m) => m < pos - eps); target = before[before.length - 1]; }
   if (target == null) return; // no marker that way
-  state.engine.seek(target);
-  updatePlayhead(target);
+  jumpTo(target);
 }
 // The marker nearest the playhead within a small tolerance (or null). Jumping
 // via prev/next lands exactly on a marker, so this enables the delete button.
@@ -1469,8 +1479,8 @@ function renderMarkers() {
       </div>`);
     const cb = row.querySelector('.markercheck');
     cb.onchange = () => { cb.checked ? state.selectedMarkers.add(t) : state.selectedMarkers.delete(t); updateMarkerSelectionUI(); };
-    row.querySelector('button[title="Go to marker"]').onclick = () => { state.engine?.seek(t); updatePlayhead(t); };
-    row.querySelector('.lname').onclick = () => { state.engine?.seek(t); updatePlayhead(t); };
+    row.querySelector('button[title="Go to marker"]').onclick = () => jumpTo(t);
+    row.querySelector('.lname').onclick = () => jumpTo(t);
     row.querySelector('button[title="Delete"]').onclick = () => deleteMarker(t);
     box.appendChild(row);
   });
@@ -1539,8 +1549,7 @@ function applyMarkerLoop({ play = false, seekToStart = true } = {}) {
   // Outside the span, move the playhead to its start (the engine would jump
   // there on play anyway); inside it, keep going from where we are.
   if (seekToStart || pos < start || pos > end) {
-    state.engine?.seek(start);
-    updatePlayhead(start);
+    jumpTo(start);
   }
   updateLoopReadout();
   updateMarkerLoopReadout();
@@ -1858,7 +1867,8 @@ function setScoreForm(on) {
 const ordinal = (n) => `${n}${n === 2 ? 'nd' : n === 3 ? 'rd' : 'th'}`;
 const barName = (b) => `${multiChorus() ? `Chorus ${b.chorus + 1} · ` : ''}Bar ${b.label}${b.pass > 1 ? ` (${ordinal(b.pass)} time)` : ''}`;
 
-function updateScoreCursor(pos) {
+// (jump: a new place was picked, so the music goes there even if it was just scrolled by hand)
+function updateScoreCursor(pos, jump = false) {
   const sc = state.score;
   if (!sc || !scoreView?.ready) return;
   let cur = null, q = 0;
@@ -1872,9 +1882,10 @@ function updateScoreCursor(pos) {
   if (state.scoreSync && !state.playing && state.scoreSel != null && state.scoreSel < tBarCount()) k = tBar(state.scoreSel).chorus;
   showChorus(k);
   const inBar = cur ? Math.max(0, q - cur.startQ) : 0;
-  activeView().setCursor(cur && cur.chorus === shownChorus ? cur.m : null, inBar, true);
+  refreshScoreMarks(); // (cheap unless the markers, loop or chorus changed; first, as the loop decides where the music sits)
+  activeView().setCursor(cur && cur.chorus === shownChorus ? cur.m : null, inBar, jump);
   if (sc.map && q < -1e-6) scoreView.showStart(); // before bar 1 (an intro): the music waits at its start
-  refreshScoreMarks(); // (cheap unless the markers, loop or chorus changed)
+  else if (sc.map && !cur && jump) scoreView.showEnd(); // past its last bar
 }
 
 // The bars as lines on the waveform while syncing (pinned bars brighter).
@@ -1913,8 +1924,7 @@ function onScoreTap({ m }, isForm) {
   if (!sc.map) { toast('Line the music up with the recording first: tap Sync'); return; }
   const dur = state.buffer?.duration || 0;
   const t = Math.max(0, Math.min(dur, sc.map.qToTime(tBar(i).startQ)));
-  state.engine?.seek(t);
-  updatePlayhead(t);
+  jumpTo(t);
 }
 
 function toggleScoreSync(force) {
@@ -2074,9 +2084,11 @@ async function refreshScoreFromDb() {
 // ⏮ / Home: the song, and the sheet music, back to the start.
 function goToStart() {
   if (!state.engine) return;
-  state.engine.seek(0);
-  updatePlayhead(0);
-  if (state.score && scoreView?.ready && !state.scoreSync) { showChorus(0); scoreView.showStart(true); }
+  jumpTo(0);
+  if (state.score && !state.score.map && scoreView?.ready && !state.scoreSync) { // (not lined up: nothing to follow)
+    showChorus(0);
+    scoreView.showStart();
+  }
 }
 
 // ---------- library ----------
@@ -2612,7 +2624,7 @@ function escapeHtml(s) {
 // ---------- wiring ----------
 function wireShell() {
   wave = new Waveform($('#wave'), {
-    onSeek: (t) => { state.engine?.seek(t); updatePlayhead(t); },
+    onSeek: (t) => jumpTo(t),
   });
 
   // sync (Google Drive)

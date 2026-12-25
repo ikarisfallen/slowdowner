@@ -362,6 +362,7 @@ export class ScoreView {
   _relayout(m) {
     if (!this.osmd) return;
     const at = m ?? this._cur?.m ?? this._selM ?? this._anchor?.a ?? 0;
+    this._still();
     for (const s of this.slots.values()) s.el.remove();
     this.slots.clear();
     this.chunks.clear();
@@ -395,7 +396,12 @@ export class ScoreView {
     return { anchor: L, y: (1 - Math.min(Math.max(f, 0), 1)) * hp };
   }
 
+  _still() { // (stop a glide under way)
+    cancelAnimationFrame(this._gliding);
+    clearTimeout(this._settle);
+  }
   _scrollTo(anchor, y, snap) {
+    this._still();
     if (!snap && this._anchor && anchor.key !== this._anchor.key) {
       const d = this._gap(this._anchor, anchor);
       if (d == null) snap = true;
@@ -407,6 +413,17 @@ export class ScoreView {
     if (snap || dt > 250) this._y = y;
     else this._y += (y - this._y) * (1 - Math.exp(-dt / GLIDE_MS));
     this._render();
+  }
+  // Glide all the way there, also when nothing is playing (playing, the next
+  // frame's setCursor takes over; scrolling by hand stops it).
+  _glideTo(anchor, y) {
+    this._lastFollow = performance.now(); // (glide from here, don't snap)
+    this._scrollTo(anchor, y, false);
+    const step = () => {
+      this._scrollTo(anchor, y, Math.abs(y - this._y) < 0.5);
+      if (this._y !== y) this._gliding = requestAnimationFrame(step);
+    };
+    if (this._y !== y) this._gliding = requestAnimationFrame(step);
   }
 
   // Scroll by hand (dy px: positive moves the music down, to earlier
@@ -431,6 +448,7 @@ export class ScoreView {
     if (!this._prev(A) && this._y > 0) this._y = 0;
     if (!this._next(A)) this._y = Math.max(this._y, Math.min(0, this._viewH - A.H));
     if (`${A.key}:${this._y}` === before) return false;
+    this._still();
     this._manualUntil = performance.now() + MANUAL_HOLD_MS;
     this._render();
     return true;
@@ -624,8 +642,10 @@ export class ScoreView {
   }
 
   // Cursor at q quarter notes into written bar m (null hides it); the window
-  // scrolls with it.
-  setCursor(m, q) {
+  // scrolls with it. jump: a new place was picked (a tap, a marker …), so go
+  // there even if the music was just scrolled by hand.
+  setCursor(m, q, jump = false) {
+    if (jump) this._manualUntil = 0;
     this._cur = m == null ? null : { m, q };
     const L = m == null || !this.osmd ? null : this._lineOf(m);
     if (L) {
@@ -639,7 +659,11 @@ export class ScoreView {
         return;
       }
       const t = this._target(L, f);
-      this._scrollTo(t.anchor, t.y, false);
+      if (jump) this._glideTo(t.anchor, t.y);
+      else {
+        this._scrollTo(t.anchor, t.y, false);
+        if (this._y !== t.y) this._settle = setTimeout(() => this._glideTo(t.anchor, t.y), 100); // (paused on the way: get there)
+      }
     } else this._placeCursor();
   }
   _placeCursor() {
@@ -661,6 +685,11 @@ export class ScoreView {
     if (!L) return;
     if (this._anchor?.key === L.key && Math.abs(this._y) < 0.5) return;
     this._scrollTo(L, 0, true);
+  }
+
+  // The last bar.
+  showEnd() {
+    if (this.osmd) this._focus(this.count - 1, true);
   }
 
   setSelected(m) {
@@ -685,6 +714,7 @@ export class ScoreView {
   clear() {
     this._token = (this._token || 0) + 1; // (a load still running gives up)
     clearTimeout(this._prefetch);
+    this._still();
     this._prefetch = 0;
     this.osmd?.clear?.();
     this.osmd = null;

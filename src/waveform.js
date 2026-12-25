@@ -105,6 +105,8 @@ export class Waveform {
     if (this.position >= this.viewStart && this.position <= this.viewStart + vd) return this.position;
     return this.viewStart + vd / 2;
   }
+  // A new place was picked: show it, even just after a manual pan.
+  release() { this._lastPanAt = 0; }
   _follow() {
     if (this.zoom <= 1) return;
     if (Date.now() - (this._lastPanAt || 0) < 3000) return; // don't fight a recent manual pan
