@@ -15,10 +15,11 @@ export const IN_TIME = 30; // ms, at full speed
 export const inTime = (speed) => Math.round(Math.min(60, Math.max(IN_TIME, IN_TIME / (speed || 1))));
 const MAX_TAKE = 300; // s
 const KEEP_SPEEDS = 5; // how many speeds of a take to keep ready
+const LONG_LOOP = 60; // s; up to here a loop's take is one looped buffer
 const median = (a) => { const s = a.slice().sort((x, y) => x - y); return s.length ? s[s.length >> 1] : null; };
 
 // app: { state, getScoreView, startPlayback(from), stopPlayback(), graphPosition(), outputDelay(), toast,
-//   fmt(s), countingIn(), ensureRunning(), moveTo(pos), restartAt(pos), mixChanged(), row(opts) }
+//   countingIn(), ensureRunning(), moveTo(pos), restartAt(pos), mixChanged(), row(opts) }
 export function createGrader(app) {
   const { state } = app;
   const $ = (s) => document.querySelector(s);
@@ -30,7 +31,7 @@ export function createGrader(app) {
   let scoreRev = 0; // (other sheet music: grading in progress is void, the take isn't)
   const tunings = new Map(); // song id → semitones
   let heardTake = null; // the graded take: { sound (speed → its AudioBuffer, null = failed), span (s of song), level, loop, from, speed, pitch }
-  let player = null; // while it plays: { src, gain, ctx, at, pos, speed }
+  let player = null; // while the song plays: { ctx, at, pos, speed, loop (when and how it was started), take, srcs, gain }
   let making = false, makeTimer = 0; // (its sound at another speed)
   let okAt = 0, offCount = 0; // (when it was last seen in step with the song)
   const mix = { volume: Number(localStorage.getItem('takeVolume') ?? 1), muted: false }; // how loud your take plays
@@ -270,9 +271,10 @@ export function createGrader(app) {
 
   // ---- playing it back ----
   // The take goes along with the song: each time the player starts (play, after
-  // a count-in, a jump) it starts from the same spot at the same moment, as long
-  // as the pitch and loop are the ones it was recorded with. At another speed it's
-  // slowed down or sped up like the song (made once per speed, see prepare).
+  // a count-in, a jump) it's lined up with the song on the audio clock, wherever
+  // the two overlap: with the loop off, on, or another one. At another speed it's
+  // slowed down or sped up like the song (made once per speed, see prepare). Only
+  // the pitch has to be the one it was recorded with.
   function cutPass(audio, rate, t, start, end) { // the time round that's on show
     const span = t.loop ? (t.loop.end - t.loop.start) / t.speed : end - start + 0.5;
     const buffer = new AudioBuffer({ length: Math.round(span * rate), sampleRate: rate }), out = buffer.getChannelData(0);
@@ -280,8 +282,7 @@ export function createGrader(app) {
     for (let j = Math.max(0, -a); j < len; j++) out[j] = audio[a + j] * Math.min(1, j / fade, (len - j) / fade);
     return buffer;
   }
-  const takeKey = (pitch, loop) => JSON.stringify([pitch, loop || null]);
-  const settingsFit = () => !!heardTake && takeKey(heardTake.pitch, heardTake.loop) === takeKey(state.pitch, state.loopOn && state.draftLoop);
+  const settingsFit = () => !!heardTake && heardTake.pitch === state.pitch;
   const fits = () => settingsFit() && !!heardTake.sound.get(state.speed);
   // Get the take ready for the speed that's set (once you've stopped changing it).
   function prepare() {
@@ -303,47 +304,112 @@ export function createGrader(app) {
   const takeStart = () => (heardTake.loop ? heardTake.loop.start : heardTake.from);
   const takeEnd = () => (heardTake.loop ? heardTake.loop.end : heardTake.from + heardTake.span);
 
-  function startTake(at, pos) {
-    dropPlayer();
-    const ctx = state.audioCtx;
-    okAt = at; offCount = 0;
-    if (!ctx || !fits() || pos >= takeEnd() - 0.05) return;
-    const lead = (takeStart() - pos) / state.speed; // (an intro before the loop)
-    const src = ctx.createBufferSource(), gain = ctx.createGain();
-    src.buffer = heardTake.sound.get(state.speed);
-    src.loop = !!heardTake.loop;
-    gain.gain.value = takeGain();
-    src.connect(gain);
-    gain.connect(state.gain); // (after the EQ: that's for the song)
-    src.start(at + Math.max(0, lead), Math.max(0, -lead));
-    const me = { src, gain, ctx, at, pos, speed: state.speed };
-    player = me;
-    src.onended = () => { if (player === me) dropPlayer(); };
+  const loopNow = () => (state.loopOn && state.draftLoop ? { ...state.draftLoop } : null);
+  const sameLoop = (a, b) => (a && b ? a.start === b.start && a.end === b.end : !a && !b);
+  // Will any of the take be heard, playing on from song time `pos`?
+  function comingUp(pos) {
+    const L = loopNow(), A = takeStart(), B = takeEnd();
+    if (!L || pos >= L.end) return pos < B - 0.05;
+    return (A < L.end - 0.05 && B > L.start + 0.05) || pos < Math.min(B, L.start) - 0.05;
   }
-  function dropPlayer() {
+
+  // The take over one time round loop L (s, at the speed that's set), silent
+  // where it doesn't reach: played as a loop it stays in step with the song.
+  function roundOf(L) {
+    const T = heardTake, sound = T.sound.get(state.speed);
+    if (sameLoop(L, T.loop)) return sound;
+    const key = `${state.speed}|${L.start}|${L.end}`;
+    if (T.round?.key === key) return T.round.buffer;
+    const rate = sound.sampleRate, x = sound.getChannelData(0), n = Math.round(((L.end - L.start) / state.speed) * rate);
+    const buffer = new AudioBuffer({ length: n, sampleRate: rate }), out = buffer.getChannelData(0);
+    const shift = Math.round(((takeStart() - L.start) / state.speed) * rate); // (where the take starts in the round)
+    const a = Math.max(0, shift), b = Math.min(n, shift + x.length), fade = Math.round(0.005 * rate);
+    for (let i = a; i < b; i++) out[i] = x[i - shift] * Math.min(1, (i - a) / fade, (b - i) / fade);
+    T.round = { key, buffer };
+    return buffer;
+  }
+
+  // The song plays on from `pos` at audio-clock time `at`: line the take up with
+  // it. joining: the song was playing already (so ease in).
+  function startTake(at, pos, joining = false) {
+    dropPlayer(joining ? at : null);
+    const ctx = state.audioCtx, speed = state.speed, L = loopNow();
+    okAt = at; offCount = 0;
+    if (!ctx) return;
+    player = { ctx, at, pos, speed, loop: L, take: null, srcs: [], gain: null };
+    if (!fits()) return;
+    const gain = ctx.createGain(), A = takeStart(), B = takeEnd();
+    player.take = heardTake;
+    player.gain = gain;
+    if (joining) {
+      gain.gain.setValueAtTime(0, at);
+      gain.gain.linearRampToValueAtTime(takeGain(), at + 0.01);
+    } else gain.gain.value = takeGain();
+    gain.connect(state.gain); // (after the EQ: that's for the song)
+    const add = (buffer) => {
+      const src = ctx.createBufferSource();
+      src.buffer = buffer;
+      src.connect(gain);
+      player.srcs.push(src);
+      return src;
+    };
+    // the take between song times a and b, `later` s of song after the first time there
+    const play = (a, b, later = 0) => {
+      a = Math.max(a, A);
+      if (!later) a = Math.max(a, pos);
+      b = Math.min(b, B);
+      if (b - a > 0.02) add(heardTake.sound.get(speed)).start(at + (a + later - pos) / speed, (a - A) / speed, (b - a) / speed);
+    };
+    if (!L || pos >= L.end) { play(pos, B); return; }
+    play(pos, L.start); // (on the way into the loop)
+    if (A >= L.end || B <= L.start) return;
+    const len = L.end - L.start;
+    if (len / speed <= LONG_LOOP) {
+      const src = add(roundOf(L));
+      src.loop = true;
+      src.start(at + Math.max(0, L.start - pos) / speed, Math.max(0, pos - L.start) / speed);
+    } else for (let k = 0; k < 30; k++) play(L.start, L.end, k * len); // (a whole song's worth of silence is a lot of memory)
+  }
+  // at: fade out by then; else stop now.
+  function dropPlayer(at = null) {
     const p = player;
     player = null;
-    if (!p) return;
-    try { p.src.stop(); } catch {}
-    try { p.src.disconnect(); p.gain.disconnect(); } catch {}
+    if (!p?.gain) return;
+    if (at != null) {
+      p.gain.gain.setValueAtTime(p.gain.gain.value, Math.max(p.ctx.currentTime, at - 0.01));
+      p.gain.gain.linearRampToValueAtTime(0, at);
+    }
+    for (const s of p.srcs) { try { if (at != null) s.stop(at); else s.stop(); } catch {} }
+    const cut = () => { for (const s of p.srcs) { try { s.disconnect(); } catch {} } try { p.gain.disconnect(); } catch {} };
+    if (at != null) setTimeout(cut, 200); else cut();
   }
-  // Every frame: after a jump, another speed, or back on the take's loop, start the two
-  // together again. (Out of place for a moment is only a late position report.)
+  // Where the song is at audio-clock time t, going by when it was started.
+  function songAt(t) {
+    const { at, pos, speed, loop: L } = player, p = pos + (t - at) * speed;
+    return L && p > L.end && pos < L.end ? L.start + ((p - L.start) % (L.end - L.start)) : p;
+  }
+  // Every frame. Another loop, or the take's own pitch again: line the take up
+  // anew. After a jump or at another speed, start the two together again. (Out
+  // of place for a moment is only a late position report.)
   function follow() {
-    if (player && (player.ctx !== state.audioCtx || player.speed !== state.speed || !fits())) dropPlayer();
+    if (player && (player.ctx !== state.audioCtx || player.speed !== state.speed)) dropPlayer();
+    if (player?.take && !fits()) { const { at, pos } = player; startTake(at, pos); } // (silent; keeps the time)
     if (!state.playing || !fits() || app.countingIn()) return;
-    const now = app.graphPosition(), clock = state.audioCtx.currentTime, start = takeStart(), end = takeEnd();
-    let off = 0;
-    if (player) {
-      const t = clock - player.at;
-      if (t < 0.3) return;
-      let want = player.pos + t * player.speed;
-      if (heardTake.loop && want > end) want = start + ((want - start) % (end - start));
-      off = Math.abs(now - want);
-      if (heardTake.loop) off = Math.min(off, Math.abs(end - start - off));
-    } else if (now > start + 0.05 && now < end - 0.2) off = Infinity;
+    const now = app.graphPosition(), clock = state.audioCtx.currentTime;
+    if (!player) {
+      if (comingUp(now)) app.restartAt(Math.max(0, now));
+      return;
+    }
+    if (player.take !== heardTake || !sameLoop(player.loop, loopNow())) {
+      const at = Math.max(player.at, clock + 0.03);
+      startTake(at, songAt(at), true);
+      return;
+    }
+    if (clock - player.at < 0.3) return;
+    let off = Math.abs(now - songAt(clock));
+    if (player.loop) off = Math.min(off, Math.abs(player.loop.end - player.loop.start - off));
     if (off < 0.15) { okAt = clock; offCount = 0; return; }
-    if (++offCount > 1 && clock - okAt > 0.1) app.restartAt(Math.max(0, now));
+    if (++offCount > 1 && clock - okAt > 0.1) { if (comingUp(now)) app.restartAt(Math.max(0, now)); else dropPlayer(); }
   }
 
   // ---- measuring the delay ----
@@ -419,7 +485,7 @@ export function createGrader(app) {
     takeRow.querySelector('.takedel').disabled = !T;
     takeRow.querySelector('.takenote').textContent = !T ? 'No take recorded yet'
       : settingsFit() ? (T.sound.get(state.speed) === null ? 'Couldn’t play your take at this speed.' : '')
-      : `Recorded ${T.pitch || state.pitch ? `at pitch ${T.pitch > 0 ? '+' : ''}${T.pitch}, ` : ''}${T.loop ? `with the loop ${app.fmt(T.loop.start)}–${app.fmt(T.loop.end)}` : 'with the loop off'}. Set that again to hear it.`;
+      : `Recorded at pitch ${T.pitch > 0 ? '+' : ''}${T.pitch}. Set that again to hear it.`;
     app.mixChanged();
   }
 
@@ -455,7 +521,7 @@ export function createGrader(app) {
   }
 
   function init() {
-    const setGain = () => { if (player) player.gain.gain.value = takeGain(); app.mixChanged(); };
+    const setGain = () => { if (player?.gain) player.gain.gain.value = takeGain(); app.mixChanged(); };
     takeRow = app.row({
       name: 'My take', get: () => mix,
       setVolume: (v) => { mix.volume = v; mix.muted = false; localStorage.setItem('takeVolume', String(v)); setGain(); },

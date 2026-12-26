@@ -1004,7 +1004,6 @@ const grader = createGrader({
   graphPosition: () => state.engine.getPosition() - (state.engine.latency / 2) * (1 + state.speed) + 0.015 * state.speed,
   outputDelay,
   toast,
-  fmt,
   countingIn: () => countIn.active,
   moveTo: (pos) => jumpTo(pos),
   // start again from `pos`, the song and the take together
@@ -1078,7 +1077,8 @@ function syncControls() {
 // Folds away to one line: "Tracks — No Bass (110%), Bass (150%, Muted)".
 // Open or closed is remembered on this device.
 let tracksOpen = localStorage.getItem('tracksOpen') === '1';
-const trackSummary = () => [...(state.tracks.length > 1 ? state.tracks : []), ...(grader.hasTake ? [{ name: 'My take', ...grader.mix }] : [])]
+const trackName = (t) => (state.tracks.length > 1 ? t.name : 'Song');
+const trackSummary = () => [...state.tracks.map((t) => ({ ...t, name: trackName(t) })), ...(grader.hasTake ? [{ name: 'My take', ...grader.mix }] : [])]
   .map((t) => `${t.name} (${Math.round(t.volume * 100)}%${t.muted ? ', Muted' : ''})`).join(', ');
 function syncTrackHead() {
   const box = $('#trackMix');
@@ -1121,7 +1121,7 @@ function trackRow(i) {
     prepareBlendSoon(800); // the blend bakes in volumes/mutes
   };
   return mixRow({
-    name: state.tracks[i].name,
+    name: trackName(state.tracks[i]),
     get: () => state.tracks[i],
     setVolume(v) {
       const t = state.tracks[i];
@@ -1138,8 +1138,7 @@ function trackRow(i) {
   });
 }
 function renderTrackMix() {
-  // (one track: the device's volume does)
-  $('#trackRows')?.replaceChildren(...(state.tracks.length > 1 ? state.tracks.map((_, i) => trackRow(i)) : []));
+  $('#trackRows')?.replaceChildren(...state.tracks.map((_, i) => trackRow(i)));
   syncTrackHead();
 }
 
