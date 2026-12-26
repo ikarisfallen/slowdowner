@@ -19,7 +19,8 @@ const LONG_LOOP = 60; // s; up to here a loop's take is one looped buffer
 const median = (a) => { const s = a.slice().sort((x, y) => x - y); return s.length ? s[s.length >> 1] : null; };
 
 // app: { state, getScoreView, startPlayback(from), stopPlayback(), graphPosition(), outputDelay(), toast,
-//   countingIn(), ensureRunning(), moveTo(pos), restartAt(pos), mixChanged(), row(opts) }
+//   countingIn(), ensureRunning(), moveTo(pos), restartAt(pos), mixChanged(), row(opts),
+//   showTake({ start, end } | null) }
 export function createGrader(app) {
   const { state } = app;
   const $ = (s) => document.querySelector(s);
@@ -30,7 +31,7 @@ export function createGrader(app) {
   let gen = 0; // (a new song makes work in progress void)
   let scoreRev = 0; // (other sheet music: grading in progress is void, the take isn't)
   const tunings = new Map(); // song id → semitones
-  let heardTake = null; // the graded take: { sound (speed → its AudioBuffer, null = failed), span (s of song), level, loop, from, speed, pitch }
+  let heardTake = null; // the graded take: { sound (speed → its AudioBuffer, null = failed), span (s of song), level, loop, from, to (where it ends in the song), speed, pitch }
   let player = null; // while the song plays: { ctx, at, pos, speed, loop (when and how it was started), take, srcs, gain }
   let making = false, makeTimer = 0; // (its sound at another speed)
   let okAt = 0, offCount = 0; // (when it was last seen in step with the song)
@@ -125,6 +126,11 @@ export function createGrader(app) {
   function check() {
     if (mode !== 'recording' || !take) { follow(); return; }
     const seg = take.segments[take.segments.length - 1], now = take.ctx.currentTime;
+    if (seg && !app.countingIn()) { // (the bar under the waveform grows along)
+      const to = seg.pos + (now - seg.at) * take.speed;
+      take.to = Math.max(take.to ?? take.from, take.loop ? Math.min(to, take.loop.end) : to);
+      app.showTake({ start: take.from, end: take.to });
+    }
     if (take.key !== settingsKey()) { interrupt('the speed, pitch or loop changed'); return; }
     if (!seg || seg.end != null || now < seg.at + 0.3) return;
     let want = seg.pos + (now - seg.at) * take.speed, off;
@@ -205,7 +211,7 @@ export function createGrader(app) {
     if (old && !known) note += ` Your measured delay (${Math.round(old.delay * 1000)} ms) wasn’t used: the sound now goes to another output. Measure it again (in Tracks) to get early and late right.`;
     else if (!known && !graded) note += ' It may play back a little early or late until you measure the delay (in Tracks).';
     const own = cutPass(sound, audio.rate, t, start, end);
-    heardTake = { sound: new Map([[t.speed, own]]), span: t.loop ? t.loop.end - t.loop.start : own.duration * t.speed, level, loop: t.loop, from: t.from, speed: t.speed, pitch: t.pitch };
+    heardTake = { sound: new Map([[t.speed, own]]), span: t.loop ? t.loop.end - t.loop.start : own.duration * t.speed, level, loop: t.loop, from: t.from, to: t.loop ? Math.min(to, t.loop.start + (end + delay - start) * t.speed) : to, speed: t.speed, pitch: t.pitch };
     setMode('idle', note.trim());
     if (!state.playing) app.moveTo(t.from); // (ready to hear it)
   }
@@ -467,6 +473,8 @@ export function createGrader(app) {
     $('#delayMsg').classList.toggle('busy', mode === 'measuring');
     $('#gradeDelay').disabled = $('#gradeMic').disabled = mode !== 'idle';
     const T = heardTake;
+    if (T) app.showTake({ start: T.from, end: T.to });
+    else if (mode !== 'recording' && mode !== 'grading') app.showTake(null);
     prepare();
     takeRow.classList.toggle('notake', !settingsFit());
     // the tempo it was recorded at: under its name, and a red dot on the speed keypad

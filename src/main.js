@@ -1014,6 +1014,9 @@ const grader = createGrader({
     grader.started(state.audioCtx.currentTime + 0.02, pos);
   },
   mixChanged: () => syncTrackHead(),
+  showTake(t) { // the red bar under the waveform
+    if (wave && (wave.take?.start !== t?.start || wave.take?.end !== t?.end)) wave.setState({ take: t });
+  },
   row: (opts) => mixRow(opts),
 });
 

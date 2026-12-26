@@ -9,6 +9,8 @@ export function markerColor(i) {
   return `hsl(${hue.toFixed(1)}, 85%, 63%)`;
 }
 
+const TAKE_LANE = 8; // px under the waveform for the bar showing where you recorded
+
 export function computePeaks(audioBuffer, buckets) {
   // Higher resolution than the screen so zooming in still shows detail.
   if (!buckets) buckets = Math.min(65000, Math.max(4000, Math.floor(audioBuffer.duration * 200)));
@@ -47,6 +49,7 @@ export class Waveform {
     this.markers = [];
     this.bars = []; // sheet music bar lines while syncing: { t, label, pin }
     this.hideMarkers = false;
+    this.take = null; // { start, end }: the part your take covers
     this.zoom = 1; // 1 = whole song; >1 = zoomed in
     this.viewStart = 0; // left edge of the view, in seconds
     this._drag = null;
@@ -81,7 +84,7 @@ export class Waveform {
     this.viewStart = 0;
     this.draw();
   }
-  setState({ position, loop, savedLoops, markers, bars, hideMarkers }) {
+  setState({ position, loop, savedLoops, markers, bars, hideMarkers, take }) {
     if (position != null) {
       this.position = position;
       this._follow(); // keep the playhead in view when zoomed
@@ -91,6 +94,7 @@ export class Waveform {
     if (markers !== undefined) this.markers = markers || [];
     if (bars !== undefined) this.bars = bars || [];
     if (hideMarkers !== undefined) this.hideMarkers = hideMarkers; // (sheet music sync mode)
+    if (take !== undefined) this.take = take;
     this.draw();
   }
 
@@ -184,9 +188,10 @@ export class Waveform {
 
   draw() {
     const c = this.ctx;
-    const { w, h } = this;
-    if (!w || !h) return;
-    c.clearRect(0, 0, w, h);
+    const { w } = this;
+    if (!w || !this.h) return;
+    c.clearRect(0, 0, w, this.h);
+    const h = this.h - (this.take ? TAKE_LANE : 0);
     const mid = h / 2;
     const vStart = this.viewStart;
     const vEnd = this.viewStart + this.viewDuration();
@@ -301,6 +306,15 @@ export class Waveform {
         lastRight = x + 3 + tw;
       }
       c.restore();
+    }
+
+    // your take: a red bar underneath, as wide as the part it covers
+    if (this.take) {
+      const x0 = Math.max(0, this._timeToX(this.take.start)), x1 = Math.min(w, this._timeToX(this.take.end));
+      if (x1 > 0 && x0 < w) {
+        c.fillStyle = '#ff6b6b';
+        c.fillRect(x0, h + 3, Math.max(2, x1 - x0), TAKE_LANE - 4);
+      }
     }
 
     // playhead

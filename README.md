@@ -25,8 +25,8 @@ Slowdowner or Music Speed Changer.
 - Android lock-screen / Bluetooth transport controls (MediaSession)
 - **Record a take**: record yourself over the loop (any song, any speed). The take then
   plays along with the song at any speed (a red dot marks the one it was recorded at) and
-  with any loop or none,
-  with its own volume in Tracks. With synced sheet music and a separate bass track, each
+  with any loop or none, with its own volume in Tracks; a red bar under the waveform shows
+  the part it covers. With synced sheet music and a separate bass track, each
   note also gets a mark under the music: on time, ms late (+) or early (−) against the
   bass stem, `?` couldn't tell, `✕` not heard. Runs on the device (`src/gradeui.js`,
   `src/grade/`, `src/engines/stretch-buffer.js`).
