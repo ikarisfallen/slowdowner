@@ -17,10 +17,11 @@ Slowdowner or Music Speed Changer.
 - Loop playback of a section
 - Save multiple named sections per song; per-song speed/pitch/volume remembered
 - Volume boost (up to 8×) with a limiter, for quiet stems (isolated bass/vocals)
-- **Google Drive sync** — songs upload to a "Slowdowner" folder in your own Drive;
-  loops/sections/settings sync via a manifest file there. Sign in with the same
-  Google account on laptop + phone to share everything. Uses the minimal
-  `drive.file` scope (app only touches its own folder). See "Cloud sync" below.
+- **Projects in Google Drive** — each song is a project: a folder in "Slowdowner" in your own
+  Drive with its audio, markers, loops, settings and sheet music. Sign in with the same Google
+  account on laptop + phone to share everything. See "Projects" and "Cloud sync" below.
+- **Pins** — a pinned project stays at the top of the list; a box filters the list by name (both as in
+  Practice Tracker).
 - Keyboard: `Space` play/pause · `←`/`→` nudge (hold `Shift` = fine) · `A`/`B` loop points · `L` loop
 - Android lock-screen / Bluetooth transport controls (MediaSession)
 - **Record a take**: record yourself over the loop (any song, any speed). The take then
@@ -32,7 +33,8 @@ Slowdowner or Music Speed Changer.
   `src/grade/`, `src/engines/stretch-buffer.js`).
 - **Sheet music from the songbook**: *Songbook…* next to Sheet music lists the tunes in the shared
   `Songbook` folder of your Drive (filled by `cellobass-tools-utils/songbook`), each with its own files:
-  chords, head, basslines, solos. The song gets its own copy of the one you pick.
+  chords, head, basslines, solos. The project refers to the one you pick: change it in the songbook
+  (in MuseScore, say) and the project shows the change.
 
 ## Sound engine
 
@@ -64,6 +66,32 @@ For a real installable PWA with offline + a home-screen icon you need HTTPS (or
   Chrome allows install over `http://<lan-ip>` only in some cases; a hosted
   HTTPS URL is the reliable route.
 
+## Projects
+
+```
+Slowdowner/
+  Happy People/                    a project; the folder's name is its name
+    Happy People_bass_split_by_lalalai.mp3       its stems …
+    Happy People_no_bass_split_by_lalalai.mp3
+    project.json                   markers, loops, settings, pinned, which sheet music
+    Happy People (sheet music).musicxml          only if it has sheet music of its own
+  So What/
+    So What.mp3                    … or one file for the whole song
+    project.json
+  slowdowner-library.json          EQ presets, and settings of songs without a project.json
+```
+
+- The folders are the truth: rename one, add stems, or drop in a new folder with audio, and the app follows at the
+  next sync. With two stems or more, a file of the whole song beside them isn't used. Stems named by hand
+  (`bass.mp3`, `drums.mp3`) work too.
+- Sheet music is a tune in the songbook (`settings.score.bookId`, no copy in the folder) or a file in the folder
+  (`driveFileId`). A single MusicXML file put in the folder by hand is picked up by itself.
+- Audio lying loose in `Slowdowner` still works. The list then offers **Make folders…**, which shows what goes where and
+  moves the files (nothing is copied or deleted), after saving the old settings file under another name. Files Slowdowner
+  didn't upload itself need Google's leave to be moved; it is asked for that once and not kept.
+- Versions before projects only see loose files: open the new version on every device before making folders.
+- Deleting a project puts its folder in Drive's bin (30 days).
+
 ## Cloud sync (Google Drive)
 
 One-time setup, then sign in on each device:
@@ -76,17 +104,17 @@ One-time setup, then sign in on each device:
    deployed HTTPS URL. (No redirect URI needed — it uses the token flow.)
 5. Copy the **Client ID**, paste it into the app's **Sync** panel → Save → **Connect**.
 
-Scope is `drive.file` (non-sensitive), so the app only ever sees the `Slowdowner`
-folder it creates. The Client ID lives in `localStorage`, never in the code.
+Scopes are `drive.readonly` (to see files you put there yourself, and the songbook) and
+`drive.file` (to write its own). The Client ID lives in `localStorage`, never in the code.
 
 ## Architecture
 
 - `src/engines/signalsmith.js` — the stretch engine adapter (rate, pitch,
   looping, position) behind a small `EngineController` interface.
-- `src/drive.js` — Google Drive layer (GIS token auth + Drive REST): folder,
-  upload/download, and a JSON manifest. `main.js` merges the manifest two-way
-  (last-writer-wins per song by `updatedAt`) and caches downloaded blobs in
-  IndexedDB.
+- `src/drive.js` — Google Drive layer (GIS token auth + Drive REST): folders,
+  upload/download, project.json and the manifest.
+- `src/projects.js` — what a project is: brings the device in line with the folders, reads and
+  writes each project.json (last writer wins, by `updatedAt`), and makes folders for loose songs.
 - `src/db.js` — IndexedDB: songs (with the original audio blob), saved loops,
   per-song settings.
 - `src/waveform.js` — canvas waveform, playhead, loop region, tap/drag input.

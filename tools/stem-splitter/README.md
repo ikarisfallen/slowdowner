@@ -58,7 +58,7 @@ There are two ways to use it:
 Double-click **`run_app.bat`** (or `app.pyw` if `.pyw` is associated with
 `pythonw`). A small window opens — **drop MP3/FLAC files on it**, or click
 "Choose files…". Each song is split and the two stems upload to your Slowdowner
-Drive folder. Then open Slowdowner (laptop or phone), sync, and the song appears
+Drive folder, in the song's own project folder. Then open Slowdowner (laptop or phone), sync, and the song appears
 with **No bass / Bass** tracks (volume + mute each).
 
 **Quality** dropdown:

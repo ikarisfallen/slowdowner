@@ -185,9 +185,10 @@ class SplitterApp(tk.Tk):
                     self.q.put(('barmode', 'indeterminate'))
                     self.q.put(('log', '  uploading stems to Google Drive…'))
                     try:
-                        drive_upload.upload(svc, folder, str(tmp / a))
-                        drive_upload.upload(svc, folder, str(tmp / b))
-                        drive_upload.delete_singles(svc, folder, base)
+                        project = drive_upload.project_folder(svc, folder, base)
+                        drive_upload.upload(svc, project, str(tmp / a))
+                        drive_upload.upload(svc, project, str(tmp / b))
+                        drive_upload.delete_singles(svc, project, base)
                         self.q.put(('log', f'  ✓ {base} — done (in your Slowdowner Drive folder)'))
                     except Exception as e:
                         self.q.put(('log', f'  !! upload failed: {e}'))

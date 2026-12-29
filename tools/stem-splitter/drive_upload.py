@@ -1,7 +1,7 @@
 """Google Drive upload for the stem splitter.
 
-Uploads stem MP3s straight into your "Slowdowner" folder via the Drive API, so
-you don't need Google Drive for Desktop. First run opens a browser once to sign
+Uploads stem MP3s straight into the song's project folder in your "Slowdowner"
+folder via the Drive API, so you don't need Google Drive for Desktop. First run opens a browser once to sign
 in; the token is cached in token.json next to the app.
 
 Needs a Desktop OAuth client (client_secrets.json) — see README.md.
@@ -51,9 +51,24 @@ def ensure_folder(service):
     return service.files().create(body=meta, fields='id').execute()['id']
 
 
-def _find_in_folder(service, folder_id, name):
-    safe = name.replace("'", "\\'")
-    q = f"name='{safe}' and '{folder_id}' in parents and trashed=false"
+def project_folder(service, root_id, base):
+    """The song's project folder in the Slowdowner folder, made if there is none.
+    A song that still lies loose there stays loose: Slowdowner itself offers to
+    move those into folders, with their markers and settings."""
+    kind = 'application/vnd.google-apps.folder'
+    found = _find_in_folder(service, root_id, base, f" and mimeType='{kind}'")
+    if found:
+        return found[0]['id']
+    loose = [f'{base}_bass_split_by_lalalai.mp3'] + [base + e for e in ('.mp3', '.flac', '.wav', '.m4a')]
+    if any(_find_in_folder(service, root_id, n) for n in loose):
+        return root_id
+    meta = {'name': base, 'mimeType': kind, 'parents': [root_id]}
+    return service.files().create(body=meta, fields='id').execute()['id']
+
+
+def _find_in_folder(service, folder_id, name, more=''):
+    safe = name.replace('\\', '\\\\').replace("'", "\\'")
+    q = f"name='{safe}' and '{folder_id}' in parents and trashed=false" + more
     return service.files().list(q=q, fields='files(id,name)', spaces='drive').execute().get('files', [])
 
 

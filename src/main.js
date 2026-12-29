@@ -9,27 +9,9 @@ import { createEqChain, EqGraph, normalizeEq, BUILTIN_PRESETS, EQ_TYPES, BAND_CO
 import { createGrader } from './gradeui.js';
 import * as db from './db.js';
 import * as drive from './drive.js';
+import * as projects from './projects.js';
+import { parseLalalai, prettyStem, stemRank } from './projects.js';
 
-// lalal.ai names its stems "<song>_<stem>_split_by_lalalai.mp3" (e.g. _bass /
-// _no_bass). Files sharing a base name are grouped into one multi-track song.
-const LALALAI_RE = /^(.*?)_([a-z]+(?:_[a-z]+)*)_split_by_lalalai$/i;
-function parseLalalai(filename) {
-  const base = filename.replace(/\.[^.]+$/, '');
-  const m = base.match(LALALAI_RE);
-  if (!m) return { base, stem: null };
-  return { base: m[1], stem: m[2].toLowerCase() };
-}
-function prettyStem(stem) {
-  if (!stem) return 'Track';
-  return stem.replace(/_/g, ' ').replace(/^\w/, (c) => c.toUpperCase());
-}
-// Order stems so the backing/minus-one track (e.g. "no_bass") comes first.
-function stemRank(stem) {
-  if (!stem) return 50;
-  if (/^no_/.test(stem)) return 0;
-  if (/instrumental|accompaniment|backing|music/.test(stem)) return 1;
-  return 10;
-}
 // Normalize a song to a tracks array; single-track (legacy blob) songs wrap as one.
 function songTracks(song) {
   if (song.tracks && song.tracks.length) return song.tracks;
@@ -230,20 +212,33 @@ function render() {
   const app = $('#app');
   app.innerHTML = `
   <div class="drawer-backdrop" id="libBackdrop"></div>
-  <aside class="drawer" id="libDrawer" aria-label="Library" inert>
+  <aside class="drawer" id="libDrawer" aria-label="Projects" inert>
     <div class="drawer-head">
-      <h2>Library <span class="muted" id="libCount"></span></h2>
+      <h2>Projects <span class="muted" id="libCount"></span></h2>
       <span style="flex:1"></span>
       <button class="btn ghost hidden" id="installBtn">Install</button>
-      <button class="iconbtn" id="libraryClose" title="Close (Esc)" aria-label="Close library">✕</button>
+      <button class="iconbtn" id="libraryClose" title="Close (Esc)" aria-label="Close projects">✕</button>
     </div>
-    <input id="librarySearch" type="search" class="libsearch" placeholder="Search songs…" autocomplete="off" aria-label="Search songs" />
+    <input id="librarySearch" type="search" class="libsearch" placeholder="Filter projects" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="done" aria-label="Filter projects by name" />
     <label class="dropzone compact" id="dropzone">
       <input type="file" id="fileInput" accept="audio/*,.mp3,.m4a,.wav,.ogg,.flac" multiple hidden />
-      <strong>＋ Add songs</strong> <span class="muted">or drop audio files here</span>
+      <strong>＋ New project</strong> <span class="muted">from audio files, or drop them here</span>
     </label>
+    <div class="foldernote hidden" id="folderNote"><span id="folderNoteText"></span> <button class="btn" id="folderNoteBtn">Make folders…</button></div>
     <div class="songlist" id="songlist"></div>
   </aside>
+
+  <div class="drawer-backdrop" id="foldersBackdrop"></div>
+  <div class="popup hidden" id="foldersPanel" role="dialog" aria-label="Make project folders">
+    <div class="drawer-head">
+      <h2>Project folders</h2>
+      <span style="flex:1"></span>
+      <button class="iconbtn" id="foldersClose" title="Close (Esc)" aria-label="Close">✕</button>
+    </div>
+    <div class="bookmsg" id="foldersMsg" role="status"></div>
+    <button class="btn primary" id="foldersGo"></button>
+    <div class="booklist" id="foldersList"></div>
+  </div>
 
   <div class="drawer-backdrop" id="bookBackdrop"></div>
   <div class="popup hidden" id="bookPanel" role="dialog" aria-label="Songbook">
@@ -275,14 +270,14 @@ function render() {
   <div class="panel" id="emptyState">
     <div class="playerhead">
       <h2>Slowdowner</h2>
-      <button class="libbtn" data-open-library title="Open library">${ICON_LIBRARY}<span>Library</span></button>
+      <button class="libbtn" data-open-library title="Open library">${ICON_LIBRARY}<span>Projects</span></button>
     </div>
   </div>
 
   <div class="panel hidden" id="player">
     <div class="playerhead">
       <h2 id="songTitle">—</h2>
-      <button class="libbtn" data-open-library title="Open library">${ICON_LIBRARY}<span>Library</span></button>
+      <button class="libbtn" data-open-library title="Open library">${ICON_LIBRARY}<span>Projects</span></button>
     </div>
     <div class="wavewrap"><canvas class="wave" id="wave"></canvas><div class="waveloading hidden" id="waveLoading"><span class="spin">⟳</span> <span id="waveLoadingText">Loading…</span></div></div>
     <div class="wavetools">
@@ -426,7 +421,7 @@ function render() {
       <button class="btn ghost hidden" id="disconnectDrive">Disconnect</button>
       <span class="muted mono" id="syncStatus" style="font-size:13px; margin-left:auto">Not connected</span>
     </div>
-    <div class="hint">Songs you add upload to a “Slowdowner” folder in your own Drive; loops &amp; settings sync via a small file there. Sign in with the same Google account on your laptop and phone to share everything.</div>
+    <div class="hint">Each project is a folder in “Slowdowner” in your own Drive, with its audio, markers, loops, settings and sheet music. Sign in with the same Google account on your laptop and phone to share everything.</div>
   </div>
 
   <div class="muted" id="buildStamp" style="text-align:center; font-size:11px; margin-top:4px">Slowdowner · v${__BUILD_NUMBER__} · ${__BUILD_TIME__} UTC</div>`;
@@ -1660,7 +1655,7 @@ function refreshScoreMarks(force = false) {
 }
 
 // ---------- sheet music ----------
-// A MusicXML score per song (settings.score = { name, ext, driveFileId, sync,
+// A MusicXML score per song (settings.score = { name, ext, driveFileId (its own file) or bookId (a tune in the songbook), sync,
 // form }), lined up with the recording by sync points [{ q, t }]: q = quarter
 // notes along the track's bars (above), t = song seconds. The file itself is
 // kept locally on the song and uploaded to Drive next to the audio.
@@ -1749,14 +1744,34 @@ function showSelected() {
 
 async function ensureScoreBlob(song) {
   if (song.scoreBlob) return song.scoreBlob;
-  const id = song.settings?.score?.driveFileId;
+  const id = scoreFileId(song);
   if (id && drive.isConnected()) {
-    const blob = await drive.downloadFile(id);
-    await db.setScoreBlob(song.id, blob);
+    const at = await drive.modifiedTime(id), blob = await drive.downloadFile(id);
+    await db.patchSong(song.id, { scoreBlob: blob, scoreAt: at });
     song.scoreBlob = blob;
+    song.scoreAt = at;
     return blob;
   }
   return null;
+}
+const scoreFileId = (song) => song.settings?.score?.driveFileId || song.settings?.score?.bookId || null;
+// Has the file been saved again in Drive (in MuseScore, say) since this device
+// fetched it? Then show the new one.
+async function refreshScoreFile(song, gen) {
+  const id = scoreFileId(song);
+  if (!id || !song.scoreBlob || !drive.isConnected()) return;
+  try {
+    const at = await drive.modifiedTime(id);
+    if (at === song.scoreAt) return;
+    const blob = await drive.downloadFile(id);
+    const changed = (await blob.text()) !== (await song.scoreBlob.text());
+    if (changed) parseScore(await scoreText(blob)); // (unreadable: keep the one that works)
+    if (scoreFileId(song) !== id) return;
+    await db.patchSong(song.id, { scoreBlob: blob, scoreAt: at });
+    song.scoreBlob = blob;
+    song.scoreAt = at;
+    if (changed && gen === scoreGen && !state.scoreSync) loadScore(song);
+  } catch (e) { console.warn('Sheet music not refreshed:', e.message); }
 }
 
 function showScoreMsg(text) {
@@ -1800,6 +1815,7 @@ async function loadScore(song) {
     showScoreMsg('');
     rebuildScoreMap();
     fitStrips();
+    refreshScoreFile(song, gen);
   } catch (e) {
     console.error('Sheet music failed:', e);
     if (gen === scoreGen) showScoreMsg(`Couldn’t show the sheet music: ${e.message}`);
@@ -2035,7 +2051,8 @@ function syncScoreUI() {
   grader.sync();
 }
 
-async function attachScore(file) {
+// `bookId`: it is this file in the songbook, not one of the project's own.
+async function attachScore(file, bookId = null) {
   const song = state.song;
   if (!song) return;
   let blob, parsed;
@@ -2052,13 +2069,15 @@ async function attachScore(file) {
     name: file.name.replace(/\.(mxl|musicxml|xml)$/i, ''),
     ext: head[0] === 0x50 && head[1] === 0x4b ? 'mxl' : 'musicxml',
     driveFileId: null,
+    ...(bookId ? { bookId } : {}),
     sync: old?.sync || [], // a corrected version of the same score keeps its sync
     ...(old?.form === false ? { form: false } : {}),
   };
   if (old?.driveFileId && drive.isConnected()) drive.deleteFile(old.driveFileId);
-  await db.setScoreBlob(song.id, blob);
+  await db.patchSong(song.id, { scoreBlob: blob, scoreAt: null });
   await db.updateSongSettings(song.id, { score: cfg });
   song.scoreBlob = blob;
+  song.scoreAt = null;
   song.settings = { ...song.settings, score: cfg };
   schedulePush();
   toast(`Sheet music added (${parsed.measures} bars)`);
@@ -2067,8 +2086,8 @@ async function attachScore(file) {
 }
 
 // ---------- songbook: sheet music picked from the shared folder in Drive ----------
-// The song gets its own copy, like an added file, so nothing done here (Remove,
-// Replace) touches the songbook.
+// The project refers to the tune's file there: a change made to it in the songbook
+// shows here too. Nothing done here (Remove, Replace) touches the songbook.
 let book = null; // the tunes, once listed
 let bookOpen = false;
 let bookBusy = false;
@@ -2144,7 +2163,7 @@ async function pickTune(name, id) {
     const blob = await drive.downloadFile(id);
     if (state.song !== song) return;
     if (bookOpen) closeBook();
-    await attachScore(new File([blob], `${name}.musicxml`)); // (its first bytes tell an .mxl)
+    await attachScore(new File([blob], `${name}.musicxml`), id); // (its first bytes tell an .mxl)
   } catch (e) {
     console.error('Songbook failed:', e);
     bookMsg(`Couldn’t get ${name}: ${e.message}`, !drive.isConnected());
@@ -2175,10 +2194,12 @@ async function refreshScoreFromDb() {
   if (!fresh || state.song !== song) return;
   const a = song.settings?.score || null, b = fresh.settings?.score || null;
   if (JSON.stringify(a) === JSON.stringify(b)) return;
-  const fileChanged = (a?.driveFileId || null) !== (b?.driveFileId || null) && !(a && !a.driveFileId && b?.driveFileId); // (not just our own upload finishing)
+  const fileOf = (x) => x?.driveFileId || x?.bookId || null;
+  const fileChanged = fileOf(a) !== fileOf(b) && !(a && !fileOf(a) && b?.driveFileId); // (not just our own upload finishing)
   song.settings = { ...song.settings, score: b };
   if (fileChanged || !a !== !b) {
     song.scoreBlob = fresh.scoreBlob || null;
+    song.scoreAt = fresh.scoreAt || null;
     if (!state.scoreSync) loadScore(song);
   } else if (!state.scoreSync) {
     rebuildScoreMap();
@@ -2234,7 +2255,7 @@ async function importFiles(files) {
     }
   }
   await renderSongList();
-  toast(count ? 'Added to library' : 'Nothing added');
+  toast(count ? (count === 1 ? 'Project added' : `${count} projects added`) : 'Nothing added');
   // Upload the new songs (single-track and stems) to Drive and sync.
   if (drive.isConnected() && count) {
     updateSyncStatus('Uploading to Drive…');
@@ -2243,38 +2264,11 @@ async function importFiles(files) {
 }
 
 // ---------- sync (Google Drive) ----------
-// The Drive folder is the source of truth for which songs exist. Single-track
-// songs are keyed by their one Drive file id; multi-track (stem) songs are keyed
-// by `base:<base name>` — the lalal.ai base that groups their stems. The manifest
-// holds loops/markers/settings (incl. per-stem volumes) under those keys.
+// Each project is a folder in Drive with its own project.json (projects.js). The
+// manifest beside them holds the EQ presets, and the settings of songs that have
+// no project.json.
 async function buildManifest() {
-  const songs = await db.getSongs();
-  const entries = {};
-  for (const s of songs) {
-    const loops = await db.getLoops(s.id);
-    const loopData = loops.map((l) => ({ id: l.id, name: l.name, start: l.start, end: l.end, createdAt: l.createdAt }));
-    if (s.tracks && s.tracks.length) {
-      if (!s.tracks.some((t) => t.driveFileId)) continue; // not uploaded yet
-      entries[`base:${s.driveBase || s.name}`] = {
-        name: s.name, multi: true,
-        duration: s.duration || 0,
-        updatedAt: s.updatedAt || s.addedAt || 0,
-        settings: s.settings || {},
-        markers: s.markers || [],
-        loops: loopData,
-      };
-    } else if (s.driveFileId) {
-      entries[s.driveFileId] = {
-        name: s.name,
-        duration: s.duration || 0,
-        updatedAt: s.updatedAt || s.addedAt || 0,
-        settings: s.settings || {},
-        markers: s.markers || [],
-        loops: loopData,
-      };
-    }
-  }
-  return { version: 3, updatedAt: Date.now(), entries, eqPresets: state.eqPresets };
+  return { version: 3, updatedAt: Date.now(), entries: await projects.manifestEntries(), eqPresets: state.eqPresets };
 }
 
 async function applyManifest(manifest) {
@@ -2284,118 +2278,7 @@ async function applyManifest(manifest) {
     storeEqPresets(rp);
     renderEqPresets();
   }
-  const entries = manifest?.entries;
-  if (!entries) return;
-  for (const [key, e] of Object.entries(entries)) {
-    let local;
-    if (e.multi || key.startsWith('base:')) {
-      const base = key.replace(/^base:/, '');
-      local = (await db.getSongByDriveBase(base)) || (await db.getSongs()).find((s) => s.tracks && s.name === base) || null;
-    } else {
-      local = await db.getSongByDriveId(key);
-    }
-    if (!local) continue; // no local record yet (folder scan creates it first)
-    if ((e.updatedAt || 0) > (local.updatedAt || 0)) {
-      // Names/tracks come from the Drive filenames (set during the folder scan);
-      // the manifest only carries settings/loops/markers/duration.
-      const rs = e.settings?.score, ls = local.settings?.score;
-      const sameScore = !!(rs && ls && rs.driveFileId && rs.driveFileId === ls.driveFileId);
-      await db.putSongRaw({
-        ...local, duration: e.duration || local.duration,
-        updatedAt: e.updatedAt, settings: e.settings || local.settings || {},
-        markers: e.markers || [],
-        scoreBlob: sameScore ? local.scoreBlob || null : null, // replaced elsewhere: fetch the new one
-      });
-      await db.replaceLoops(local.id, e.loops || []);
-    }
-  }
-}
-
-function trackFromDriveFile(f, stem) {
-  return { id: db.uid(), name: prettyStem(stem), stem, filename: f.name, driveFileId: f.id, blob: null, volume: 1 };
-}
-
-// Bring the local library in line with the audio files present in the Drive
-// folder: group lalal.ai stems by base name into multi-track songs, add any new
-// songs, and keep names in step with the Drive filenames.
-async function scanDriveFolder() {
-  const files = await drive.listAudioFiles();
-  const driveIds = new Set(files.map((f) => f.id));
-
-  // Group: lalal.ai stems that share a base become one multi-track song.
-  const groups = new Map();
-  for (const f of files) {
-    const { base, stem } = parseLalalai(f.name);
-    const key = stem ? `g:${base}` : `s:${f.id}`;
-    if (!groups.has(key)) groups.set(key, { base, multi: !!stem, files: [] });
-    groups.get(key).files.push({ f, stem });
-  }
-
-  for (const g of groups.values()) {
-    if (g.multi && g.files.length > 1) {
-      g.files.sort((a, b) => stemRank(a.stem) - stemRank(b.stem));
-      // Absorb any single-track songs previously created from these stem files
-      // (e.g. by an older app version that didn't group stems) so they don't
-      // linger as duplicates alongside the grouped song.
-      for (const { f } of g.files) {
-        const dup = await db.getSongByDriveId(f.id);
-        if (dup && (!dup.tracks || !dup.tracks.length) && state.song?.id !== dup.id) {
-          await db.deleteSong(dup.id);
-        }
-      }
-      let song = (await db.getSongByDriveBase(g.base)) || (await db.getSongs()).find((s) => s.tracks && s.name === g.base);
-      if (!song) {
-        const now = Date.now();
-        await db.putSongRaw({
-          id: db.uid(), name: g.base, duration: 0, addedAt: now, updatedAt: 0,
-          settings: { speed: 1, pitch: 0, volume: 1, trackVolumes: {} }, markers: [],
-          driveFileId: null, driveBase: g.base, blob: null,
-          tracks: g.files.map(({ f, stem }) => trackFromDriveFile(f, stem)),
-        });
-      } else {
-        // Make sure each Drive stem maps to a track with that file id.
-        let changed = false;
-        if (!song.driveBase) { song.driveBase = g.base; changed = true; }
-        song.tracks = song.tracks || [];
-        for (const { f, stem } of g.files) {
-          let t = song.tracks.find((t) => t.driveFileId === f.id) ||
-                  song.tracks.find((t) => (t.stem || '') === stem && !t.driveFileId);
-          if (!t) { song.tracks.push(trackFromDriveFile(f, stem)); changed = true; }
-          else if (t.driveFileId !== f.id) { t.driveFileId = f.id; changed = true; }
-        }
-        if (changed) await db.putSongRaw(song);
-      }
-    } else {
-      // Single-track files (plain songs, or a lone stem).
-      for (const { f } of g.files) {
-        const cleanName = f.name.replace(/\.[^.]+$/, '');
-        const existing = await db.getSongByDriveId(f.id);
-        if (!existing) {
-          const now = Date.now();
-          await db.putSongRaw({
-            id: db.uid(), name: cleanName, duration: 0,
-            addedAt: now, updatedAt: 0, settings: { speed: 1, pitch: 0, volume: 1 },
-            markers: [], driveFileId: f.id, blob: null,
-          });
-        } else if (existing.name !== cleanName && !existing.tracks) {
-          await db.putSongRaw({ ...existing, name: cleanName });
-        }
-      }
-    }
-  }
-
-  // Prune library entries whose Drive file(s) are gone. Removes only the LOCAL
-  // record — never touches Drive. Local-only songs (nothing uploaded) are kept.
-  const local = await db.getSongs();
-  for (const s of local) {
-    if (state.song?.id === s.id) continue; // don't yank the song being played
-    if (s.tracks && s.tracks.length) {
-      const ids = s.tracks.map((t) => t.driveFileId).filter(Boolean);
-      if (ids.length && !ids.some((id) => driveIds.has(id))) await db.deleteSong(s.id);
-    } else if (s.driveFileId && !driveIds.has(s.driveFileId)) {
-      await db.deleteSong(s.id);
-    }
-  }
+  await projects.applyEntries(manifest?.entries);
 }
 
 let syncing = false;
@@ -2413,18 +2296,20 @@ function showSyncToast(text, done) {
   if (done) syncToastTimer = setTimeout(() => t.classList.remove('show'), 1400);
 }
 
-async function syncNow({ quiet = false } = {}) {
-  if (!drive.isConnected() || syncing) return;
+async function syncNow({ quiet = false } = {}) { // → whether it went well
+  if (!drive.isConnected() || syncing) return false;
   syncing = true;
   outOfSpace = false;
   lastSyncAt = Date.now();
   if (!quiet) updateSyncStatus('Syncing…');
   try {
     await uploadPending();          // push any local-only songs up first
-    await scanDriveFolder();        // pull in files present in the Drive folder
+    const lib = await projects.readDrive(state.song?.id); // what the Drive folder holds
     const remote = await drive.readManifest();
-    if (remote) await applyManifest(remote); // loops/settings
+    if (remote) await applyManifest(remote); // loops/settings of songs without a project.json
+    await projects.saveProjects();
     await drive.writeManifest(await buildManifest());
+    folderPlan = await projects.planFolders(lib);
     await renderSongList();
     refreshScoreFromDb();
     autoOpenLast(); // a freshly-synced song may be the last one you had open
@@ -2432,6 +2317,7 @@ async function syncNow({ quiet = false } = {}) {
     updateSyncStatus('Synced ' + new Date().toLocaleTimeString());
     if (editToastPending) { showSyncToast('Saved to Drive', true); editToastPending = false; }
     updateQuotaStatus(); // show free space when we have it
+    return true;
   } catch (e) {
     console.error('Sync failed:', e);
     updateSyncUi(); // if the token expired, show Connect again
@@ -2454,12 +2340,16 @@ let outOfSpace = false;
 async function uploadPending() {
   const songs = await db.getSongs();
   for (const s of songs) {
+    const sc = s.settings?.score;
+    const waiting = s.tracks?.length ? s.tracks.some((t) => !t.driveFileId && t.blob) : !s.driveFileId && s.blob;
+    if (!waiting && !(sc && !sc.driveFileId && !sc.bookId && s.scoreBlob)) continue;
+    const folder = await projects.folderFor(s);
     if (s.tracks && s.tracks.length) {
       for (const t of s.tracks) {
         if (t.driveFileId || !t.blob) continue;
         const fname = t.filename || `${s.name}_${t.stem || t.name}_split_by_lalalai.mp3`;
         try {
-          const fileId = await drive.uploadFile(fname, t.blob, t.blob.type || 'audio/mpeg');
+          const fileId = await drive.uploadFile(fname, t.blob, t.blob.type || 'audio/mpeg', folder);
           await db.setTrackDrive(s.id, t.id, fileId);
         } catch (e) {
           console.error('Upload failed for', fname, e);
@@ -2468,7 +2358,7 @@ async function uploadPending() {
       }
     } else if (!s.driveFileId && s.blob) {
       try {
-        const fileId = await drive.uploadFile(s.name + '.mp3', s.blob, s.blob.type || 'audio/mpeg');
+        const fileId = await drive.uploadFile(s.name + '.mp3', s.blob, s.blob.type || 'audio/mpeg', folder);
         await db.setSongDrive(s.id, fileId);
       } catch (e) {
         console.error('Upload failed for', s.name, e);
@@ -2476,12 +2366,11 @@ async function uploadPending() {
       }
     }
     // sheet music (not an audio file, so the folder scan never mistakes it for a song)
-    const sc = s.settings?.score;
-    if (sc && !sc.driveFileId && s.scoreBlob) {
+    if (sc && !sc.driveFileId && !sc.bookId && s.scoreBlob) {
       const mxl = sc.ext === 'mxl';
       try {
         const fileId = await drive.uploadFile(`${s.name} (sheet music).${mxl ? 'mxl' : 'musicxml'}`, s.scoreBlob,
-          mxl ? 'application/vnd.recordare.musicxml' : 'application/vnd.recordare.musicxml+xml');
+          mxl ? 'application/vnd.recordare.musicxml' : 'application/vnd.recordare.musicxml+xml', folder);
         await db.setScoreDriveId(s.id, fileId);
         if (state.song?.id === s.id && state.song.settings?.score) state.song.settings.score = { ...state.song.settings.score, driveFileId: fileId };
       } catch (e) {
@@ -2595,58 +2484,136 @@ function closeLibrary() {
   if (drawer.contains(document.activeElement)) document.activeElement.blur();
   drawer.inert = true;
 }
-const isFavorite = (s) => !!s.settings?.favorite;
+const isPinned = (s) => !!(s.settings?.pinned ?? s.settings?.favorite); // (favorite: a star, before there were pins)
+// The list looks and works like Practice Tracker's: by name, the pinned ones on top.
+const ICON_PIN = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3.5h8l-1 6.5 3 3.5H6L9 10z" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"/><path d="M12 13.5v7" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></svg>';
+const ICON_BIN = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 7h14M10 7V4.5h4V7M7 7l.8 12.5h8.4L17 7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 async function renderSongList() {
   const list = $('#songlist');
   const all = await db.getSongs();
   const count = $('#libCount');
   if (count) count.textContent = all.length ? `(${all.length})` : '';
-  const q = state.librarySearch.trim().toLowerCase();
-  const songs = (q ? all.filter((s) => s.name.toLowerCase().includes(q)) : all)
-    .sort((a, b) => isFavorite(b) - isFavorite(a)); // favorites first; stable, so newest-first within each group
+  const squash = (t) => plain(t).replace(/ /g, ''), q = squash(state.librarySearch);
+  const songs = all.filter((s) => squash(s.name).includes(q))
+    .sort((a, b) => isPinned(b) - isPinned(a) || plain(a.name).localeCompare(plain(b.name)));
+  const at = list.scrollTop;
   list.innerHTML = '';
-  if (!all.length) {
-    list.innerHTML = `<div class="muted" style="font-size:13px;padding:6px">Your library is empty.</div>`;
-    return;
-  }
+  syncFolderNote();
   if (!songs.length) {
-    list.innerHTML = `<div class="muted" style="font-size:13px;padding:6px">No songs match “${escapeHtml(state.librarySearch)}”.</div>`;
+    list.append(el('<div class="muted" style="font-size:14px;padding:12px 8px"></div>'));
+    list.firstChild.textContent = all.length ? `No project has “${state.librarySearch.trim()}” in its name.` : 'No projects yet.';
     return;
   }
-  for (const s of songs) {
+  songs.forEach((s, i) => {
+    const pinned = isPinned(s), n = s.tracks?.length || 0;
+    const away = s.tracks?.length ? s.tracks.some((t) => t.driveFileId && !t.blob) : s.driveFileId && !s.blob;
     const row = el(`
-      <div class="song ${state.song?.id === s.id ? 'active' : ''}">
-        <button class="iconbtn star ${isFavorite(s) ? 'on' : ''}" title="${isFavorite(s) ? 'Unfavorite' : 'Favorite'}" aria-pressed="${isFavorite(s)}">${isFavorite(s) ? '★' : '☆'}</button>
-        <div class="title">${escapeHtml(s.name)}</div>
-        <div class="songmeta">
-          <div class="dur mono">${s.duration ? fmt(s.duration) : '—'}</div>
-          <div class="songtags">${s.tracks && s.tracks.length > 1 ? `<span class="songtag">${s.tracks.length} tracks</span>` : ''}${s.driveFileId && !s.blob ? '<span class="muted" title="In Drive, not downloaded yet">☁︎</span>' : ''}</div>
-        </div>
-        <button class="iconbtn" title="Delete">🗑</button>
+      <div class="song ${state.song?.id === s.id ? 'active' : ''} ${pinned && songs[i + 1] && !isPinned(songs[i + 1]) ? 'last' : ''}">
+        <button class="song-open"><b>${escapeHtml(s.name)}</b><span>${n > 1 ? `${n} tracks · ` : ''}${s.duration ? fmt(s.duration) : ''}${away ? ' <i title="In Drive, not downloaded yet">☁︎</i>' : ''}</span></button>
+        <button class="song-del" title="Delete" aria-label="Delete ${escapeHtml(s.name)}">${ICON_BIN}</button>
+        <button class="song-pin" title="${pinned ? 'Unpin' : 'Pin to the top'}" aria-label="Pin ${escapeHtml(s.name)} to the top" aria-pressed="${pinned}">${ICON_PIN}</button>
       </div>`);
-    row.onclick = () => { // load (no play), close the drawer, and reset the search for next time
+    row.querySelector('.song-open').onclick = () => { // load (no play), close the drawer, and reset the filter for next time
       loadSong(s);
       closeLibrary();
       state.librarySearch = '';
       $('#librarySearch').value = '';
     };
-    row.querySelector('.star').onclick = async (e) => {
-      e.stopPropagation();
-      await db.updateSongSettings(s.id, { favorite: !isFavorite(s) }); // settings sync via the Drive manifest
+    row.querySelector('.song-pin').onclick = async () => {
+      await db.updateSongSettings(s.id, { pinned: !pinned, favorite: undefined }); // syncs with the project's other settings
+      if (state.song?.id === s.id) state.song.settings = { ...state.song.settings, pinned: !pinned, favorite: undefined };
       renderSongList();
       schedulePush();
     };
-    row.querySelector('button[title="Delete"]').onclick = async (e) => {
-      e.stopPropagation();
-      if (!confirm(`Delete “${s.name}” and its saved sections?`)) return;
-      if (s.driveFileId && drive.isConnected()) drive.deleteFile(s.driveFileId);
-      await db.deleteSong(s.id);
-      if (state.song?.id === s.id) { stopPlayback(); state.song = null; $('#player').classList.add('hidden'); }
-      renderSongList();
-      schedulePush();
-    };
+    row.querySelector('.song-del').onclick = () => deleteProject(s);
     list.appendChild(row);
+  });
+  list.scrollTop = at;
+}
+
+async function deleteProject(s) {
+  const inDrive = s.folderId || s.driveFileId || s.tracks?.some((t) => t.driveFileId);
+  if (inDrive && !drive.isConnected()) { toast('Connect Google Drive first: the project is there too'); return; }
+  const what = s.folderId ? 'Its folder goes to the bin in your Google Drive, where you can get it back for 30 days.'
+    : inDrive ? 'Its files go to the bin in your Google Drive, where you can get them back for 30 days.' : 'It is only on this device, so it can’t be brought back.';
+  if (!confirm(`Delete “${s.name}”?\n\n${what}`)) return;
+  try {
+    if (s.folderId) await drive.trash(s.folderId);
+    else for (const id of [s.driveFileId, ...(s.tracks || []).map((t) => t.driveFileId), s.settings?.score?.driveFileId]) if (id) await drive.trash(id);
+  } catch (e) {
+    console.error('Delete failed:', e);
+    toast(/^Drive 403/.test(e.message) ? 'Slowdowner may not delete this one: it was put there by hand. Delete it in Google Drive.' : `Not deleted: ${e.message}`);
+    return;
   }
+  await db.deleteSong(s.id);
+  if (state.song?.id === s.id) { stopPlayback(); state.song = null; $('#player').classList.add('hidden'); }
+  renderSongList();
+  schedulePush();
+}
+
+// ---------- loose songs into project folders ----------
+let folderPlan = null; // after a sync: which songs still lie loose in Drive
+let foldersOpen = false, foldersBusy = false;
+let moveNo = false; // Drive refused a move with the everyday sign-in
+function syncFolderNote() {
+  const n = folderPlan?.projects.length || 0;
+  $('#folderNote').classList.toggle('hidden', !n);
+  $('#folderNoteText').textContent = `${n} ${n === 1 ? 'song isn’t' : 'songs aren’t'} in a project folder yet.`;
+}
+function closeFolders() {
+  if (foldersBusy) return;
+  foldersOpen = false;
+  $('#foldersPanel').classList.add('hidden');
+  $('#foldersBackdrop').classList.remove('open');
+}
+function openFolders() {
+  if (!folderPlan?.projects.length) return;
+  closeLibrary();
+  foldersOpen = true;
+  const { projects: P, leftover } = folderPlan, ask = moveNo || projects.mustAsk(folderPlan);
+  if (ask) drive.loadGis().catch(() => {}); // (ready by the time the button is pressed: its window needs the click)
+  $('#foldersPanel').classList.remove('hidden');
+  $('#foldersBackdrop').classList.add('open');
+  $('#foldersMsg').textContent = `In your Slowdowner folder in Google Drive, each song gets a folder of its own. Its files are moved in, with its markers, loops and settings. Nothing is copied or deleted.${ask ? ' Some files weren’t put there by Slowdowner, so Google will ask you to allow the move.' : ''} Before you start, open the new Slowdowner once on your other devices.`;
+  const list = $('#foldersList');
+  list.replaceChildren(...P.map((p) => {
+    const box = el('<div class="booktune"><b></b><div class="muted folderfiles"></div></div>');
+    box.querySelector('b').textContent = p.name;
+    box.querySelector('.folderfiles').append(...p.files.map((f) => { const d = document.createElement('div'); d.textContent = f.name; return d; }));
+    return box;
+  }));
+  if (leftover.length) {
+    const box = el('<div class="booktune"><b>Left where they are</b><div class="muted folderfiles"></div></div>');
+    box.querySelector('.folderfiles').textContent = `No song uses these: ${leftover.map((f) => f.name).join(', ')}`;
+    list.append(box);
+  }
+  $('#foldersGo').textContent = `Make ${P.length} ${P.length === 1 ? 'folder' : 'folders'}`;
+  $('#foldersGo').disabled = false;
+}
+async function runFolders() {
+  if (foldersBusy || syncing || !folderPlan) { if (syncing) toast('Still syncing, try again in a moment'); return; }
+  if (!drive.isConnected()) { toast('Connect Google Drive first'); return; }
+  foldersBusy = true;
+  $('#foldersGo').disabled = true;
+  const say = (t) => { $('#foldersMsg').textContent = t; };
+  let error = null;
+  try {
+    let token = null;
+    if (moveNo || projects.mustAsk(folderPlan)) { say('Waiting for Google…'); token = await drive.askToMove(); }
+    say('Getting the latest from your other devices…');
+    if (!(await syncNow({ quiet: true }))) throw new Error('couldn’t sync');
+    const plan = folderPlan;
+    syncing = true; // (no sync while files are on the move)
+    await projects.makeFolders(plan, token, (n, name) => say(`${n + 1} of ${plan.projects.length}: ${name}`));
+  } catch (e) { console.error('Making folders failed:', e); error = e; if (/^Drive 403/.test(e.message)) moveNo = true; }
+  foldersBusy = syncing = false;
+  await syncNow({ quiet: true });
+  if (state.song) { const s = await db.getSong(state.song.id); if (s) { state.song.folderId = s.folderId; state.song.name = s.name; } }
+  if (error) {
+    say(`Stopped: ${error.message}. What was moved is fine. Press the button to go on with the rest.`);
+    $('#foldersGo').disabled = !folderPlan?.projects.length;
+    if (folderPlan?.projects.length) $('#foldersGo').textContent = `Go on with ${folderPlan.projects.length}`;
+  } else { moveNo = false; closeFolders(); toast('Every song has its project folder now'); }
 }
 
 // Open the song that was last loaded (on startup / after the first sync), unless
@@ -2785,6 +2752,7 @@ function wireShell() {
   document.querySelectorAll('[data-open-library]').forEach((b) => (b.onclick = () => openLibrary()));
   $('#libraryClose').onclick = () => closeLibrary();
   $('#libBackdrop').onclick = () => closeLibrary();
+  $('#librarySearch').addEventListener('keydown', (e) => { if (e.key === 'Enter') e.target.blur(); }); // (puts the phone's keyboard away)
   $('#librarySearch').addEventListener('input', (e) => { state.librarySearch = e.target.value; renderSongList(); });
 
   const fileInput = $('#fileInput');
@@ -2818,6 +2786,9 @@ function wireShell() {
   $('#scoreBook').onclick = () => openBook();
   $('#bookClose').onclick = $('#bookBackdrop').onclick = () => closeBook();
   $('#bookSearch').oninput = () => renderBook();
+  $('#folderNoteBtn').onclick = () => openFolders();
+  $('#foldersClose').onclick = $('#foldersBackdrop').onclick = () => closeFolders();
+  $('#foldersGo').onclick = () => runFolders();
   $('#bookConnect').onclick = async () => { await connectDrive(); if (bookOpen && drive.isConnected()) openBook(); };
   $('#scoreSyncBtn').onclick = () => toggleScoreSync();
   $('#scoreForm').onchange = (e) => setScoreForm(e.target.checked);
@@ -2874,6 +2845,7 @@ function wireShell() {
 
   window.addEventListener('keydown', (e) => {
     if (state.libraryOpen) { if (e.key === 'Escape') closeLibrary(); return; } // no player shortcuts behind the drawer
+    if (foldersOpen) { if (e.key === 'Escape') closeFolders(); return; }
     if (bookOpen) { if (e.key === 'Escape') closeBook(); return; } // no player shortcuts behind the songbook
     if (state.markersExpanded && e.key === 'Escape') { toggleMarkersPanel(false); return; }
     if (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT') return;

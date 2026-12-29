@@ -131,10 +131,6 @@ export function patchScore(songId, patch) {
 }
 export const setScoreSync = (songId, sync) => patchScore(songId, { sync });
 
-export function getSongByDriveBase(base) {
-  return getSongs().then((rows) => rows.find((s) => s.driveBase && s.driveBase === base) || null);
-}
-
 export function setMarkers(id, markers) {
   return tx('songs', 'readwrite', async (s) => {
     const song = await reqP(s.get(id));
@@ -169,6 +165,17 @@ export function setSongDrive(id, driveFileId) {
   });
 }
 
+// Change fields of the record itself that belong to this device's bookkeeping
+// (which project folder it is, what was last read or saved there): not an edit,
+// so no updatedAt bump.
+export function patchSong(id, patch) {
+  return tx('songs', 'readwrite', async (s) => {
+    const song = await reqP(s.get(id));
+    if (!song) return;
+    s.put({ ...song, ...patch });
+  });
+}
+
 export function getSongs() {
   return tx('songs', 'readonly', (s) => reqP(s.getAll())).then((rows) =>
     rows.sort((a, b) => b.addedAt - a.addedAt)
@@ -177,10 +184,6 @@ export function getSongs() {
 
 export function getSong(id) {
   return tx('songs', 'readonly', (s) => reqP(s.get(id)));
-}
-
-export function getSongByDriveId(driveFileId) {
-  return getSongs().then((rows) => rows.find((s) => s.driveFileId === driveFileId) || null);
 }
 
 export function setSongDuration(id, duration) {

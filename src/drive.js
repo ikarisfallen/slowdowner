@@ -1,10 +1,11 @@
 // Google Drive sync layer.
 //
 // Uses Google Identity Services (GIS) for an OAuth access token, then plain
-// REST calls to the Drive API with that token. Scope is `drive.file`, so the
-// app can only see files it creates — a single "Slowdowner" folder holding the
-// uploaded MP3s and one JSON manifest (loops/sections/settings). The Client ID
-// is supplied by the user (stored in localStorage), never hardcoded.
+// REST calls to the Drive API with that token. In the "Slowdowner" folder each
+// project has a folder of its own: its audio, its sheet music and project.json
+// (markers, loops, settings). Beside them, one JSON manifest holds what belongs
+// to no project (see projects.js). The Client ID is supplied by the user
+// (stored in localStorage), never hardcoded.
 const CLIENT_ID_KEY = 'gdrive_client_id';
 const FOLDER_KEY = 'gdrive_folder_id';
 const TOKEN_KEY = 'gdrive_token';
@@ -50,7 +51,7 @@ export function isConnected() {
   return !!accessToken && Date.now() < tokenExpiry;
 }
 
-function loadGis() {
+export function loadGis() {
   return new Promise((resolve, reject) => {
     if (window.google?.accounts?.oauth2) return resolve();
     const existing = document.querySelector('script[data-gis]');
@@ -153,9 +154,9 @@ export async function ensureFolder() {
   return id;
 }
 
-export async function uploadFile(name, blob, mimeType = 'audio/mpeg') {
-  const folderId = await ensureFolder();
-  const metadata = { name, parents: [folderId], mimeType };
+// (into a project's folder, or beside them when none is given)
+export async function uploadFile(name, blob, mimeType = 'audio/mpeg', folder = null) {
+  const metadata = { name, parents: [folder || (await ensureFolder())], mimeType };
   const form = new FormData();
   form.append('metadata', new Blob([JSON.stringify(metadata)], { type: 'application/json' }));
   form.append('file', blob);
@@ -181,22 +182,111 @@ export function isQuotaError(e) {
   return /storageQuotaExceeded|quotaExceeded|storage quota/i.test(e?.message || '');
 }
 
-// List audio files sitting in the Slowdowner folder (both app uploads and files
-// the user dropped in manually).
-export async function listAudioFiles() {
-  const folderId = await ensureFolder();
-  const q =
-    `'${folderId}' in parents and trashed=false ` +
-    `and name != '${MANIFEST_NAME}' ` +
-    `and mimeType != 'application/json' ` +
-    `and mimeType != 'application/vnd.google-apps.folder' and (` +
-    `mimeType contains 'audio/' or name contains '.mp3' or name contains '.m4a' ` +
-    `or name contains '.wav' or name contains '.ogg' or name contains '.flac' or name contains '.aac')`;
-  const r = await api(
-    `https://www.googleapis.com/drive/v3/files?q=${enc(q)}&fields=files(id,name,mimeType,size)&spaces=drive&pageSize=1000`
-  );
-  // Defensive: never treat the manifest as a song.
-  return (await r.json()).files?.filter((f) => f.name !== MANIFEST_NAME) || [];
+const FOLDER_TYPE = 'application/vnd.google-apps.folder';
+export const PROJECT_NAME = 'project.json';
+const isAudio = (f) => /^audio\//.test(f.mimeType || '') || /\.(mp3|m4a|wav|ogg|flac|aac)$/i.test(f.name);
+const isScore = (f) => /\.(musicxml|mxl)$/i.test(f.name);
+
+// Everything in these folders (all pages of it; 40 folders to a question).
+async function inside(ids) {
+  const some = [];
+  for (let i = 0; i < ids.length; i += 40) {
+    const q = `(${ids.slice(i, i + 40).map((id) => `'${id}' in parents`).join(' or ')}) and trashed=false`;
+    some.push((async () => {
+      const files = [];
+      let page = '';
+      do {
+        const r = await api(`https://www.googleapis.com/drive/v3/files?q=${enc(q)}&fields=nextPageToken,files(id,name,mimeType,parents,modifiedTime,isAppAuthorized)&spaces=drive&pageSize=1000${page && '&pageToken=' + enc(page)}`);
+        const j = await r.json();
+        files.push(...(j.files || []));
+        page = j.nextPageToken || '';
+      } while (page);
+      return files;
+    })());
+  }
+  return (await Promise.all(some)).flat();
+}
+
+// What the Slowdowner folder holds: its projects (a folder with audio in it),
+// and the files lying loose beside them.
+// → { projects: [{ id, name, audio, scores, json }], loose: { audio, scores } }
+export async function listLibrary() {
+  const top = await inside([await ensureFolder()]);
+  const folders = top.filter((f) => f.mimeType === FOLDER_TYPE);
+  const kids = folders.length ? await inside(folders.map((f) => f.id)) : [];
+  const projects = folders.map((d) => {
+    const mine = kids.filter((f) => f.parents?.includes(d.id));
+    return { id: d.id, name: d.name, audio: mine.filter(isAudio), scores: mine.filter(isScore), json: mine.find((f) => f.name === PROJECT_NAME) || null };
+  });
+  return { projects, loose: { audio: top.filter(isAudio), scores: top.filter(isScore) } };
+}
+
+// Is the file still in Drive? (The lists above can lag behind a move for a
+// moment; asking for the file itself doesn't.) Any other trouble counts as yes.
+export async function exists(id) {
+  try {
+    return !(await (await api(`https://www.googleapis.com/drive/v3/files/${id}?fields=trashed`)).json()).trashed;
+  } catch (e) { return !/^Drive 404/.test(e.message); }
+}
+export async function modifiedTime(id) {
+  return (await (await api(`https://www.googleapis.com/drive/v3/files/${id}?fields=modifiedTime`)).json()).modifiedTime;
+}
+
+export async function createProjectFolder(name) {
+  const r = await api('https://www.googleapis.com/drive/v3/files?fields=id', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name, mimeType: FOLDER_TYPE, parents: [await ensureFolder()] }),
+  });
+  return (await r.json()).id;
+}
+
+export async function readJson(id) {
+  return await (await api(`https://www.googleapis.com/drive/v3/files/${id}?alt=media`)).json();
+}
+// Write project.json: over the one with this id, else a new one in the folder.
+// → { id, modifiedTime }
+export async function writeProject(folder, id, obj) {
+  const body = JSON.stringify(obj, null, 1), type = 'application/json';
+  if (id) {
+    const r = await api(`https://www.googleapis.com/upload/drive/v3/files/${id}?uploadType=media&fields=id,modifiedTime`, { method: 'PATCH', headers: { 'Content-Type': type }, body });
+    return await r.json();
+  }
+  const form = new FormData();
+  form.append('metadata', new Blob([JSON.stringify({ name: PROJECT_NAME, parents: [folder], mimeType: type })], { type }));
+  form.append('file', new Blob([body], { type }));
+  return await (await api('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,modifiedTime', { method: 'POST', body: form })).json();
+}
+
+// Leave to move files the app didn't upload itself (dropped in by hand). Asked
+// for once, when they are put into folders, and never kept: the everyday
+// sign-in can only change the app's own files. Call it from a click (it opens
+// Google's window).
+export async function askToMove() {
+  await loadGis();
+  return new Promise((resolve, reject) => {
+    window.google.accounts.oauth2.initTokenClient({
+      client_id: getClientId(),
+      scope: 'https://www.googleapis.com/auth/drive',
+      include_granted_scopes: false,
+      callback: (r) => (r.error ? reject(new Error(r.error)) : resolve(r.access_token)),
+      error_callback: (e) => reject(new Error(e?.type || 'sign-in cancelled')),
+    }).requestAccessToken({ prompt: '' });
+  });
+}
+// Move a file from the Slowdowner folder into a project's folder. It stays the
+// same file (same id): nothing is copied or uploaded again.
+export async function moveFile(id, folder, token = null) {
+  const url = `https://www.googleapis.com/drive/v3/files/${id}?addParents=${folder}&removeParents=${await ensureFolder()}&fields=id`;
+  const opts = { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: '{}' };
+  if (!token) return void (await api(url, opts));
+  const r = await fetch(url, { ...opts, headers: { ...opts.headers, Authorization: `Bearer ${token}` } });
+  if (!r.ok) throw new Error(`Drive ${r.status}: ${(await r.text().catch(() => '')).slice(0, 200)}`);
+}
+
+// To Drive's bin (30 days), with all that's in it.
+export async function trash(id) {
+  await api(`https://www.googleapis.com/drive/v3/files/${id}?fields=id`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: '{"trashed":true}' });
 }
 
 // The songbook: a folder shared by the practice apps, with songbook.json (the
@@ -212,24 +302,9 @@ export async function listSongbook() {
   const book = (await r.json()).files?.find((f) => f.parents?.length);
   if (!book) return null;
   const rows = (await (await api(`https://www.googleapis.com/drive/v3/files/${book.id}?alt=media`)).json()).tunes || [];
-  const FOLDER = 'application/vnd.google-apps.folder';
-  const inside = async (ids) => {
-    const files = [];
-    const fq = `(${ids.map((id) => `'${id}' in parents`).join(' or ')}) and trashed=false`;
-    let page = '';
-    do {
-      const fr = await api(`https://www.googleapis.com/drive/v3/files?q=${enc(fq)}&fields=nextPageToken,files(id,name,mimeType,parents)&spaces=drive&pageSize=1000${page && '&pageToken=' + enc(page)}`);
-      const j = await fr.json();
-      files.push(...(j.files || []));
-      page = j.nextPageToken || '';
-    } while (page);
-    return files;
-  };
   const top = await inside([book.parents[0]]);
-  const folders = new Map(top.filter((f) => f.mimeType === FOLDER).map((f) => [f.id, f.name]));
-  const ids = [...folders.keys()], some = [];
-  for (let i = 0; i < ids.length; i += 40) some.push(inside(ids.slice(i, i + 40))); // (one question per 40 songs)
-  const files = top.concat(...(await Promise.all(some)));
+  const folders = new Map(top.filter((f) => f.mimeType === FOLDER_TYPE).map((f) => [f.id, f.name]));
+  const files = top.concat(await inside([...folders.keys()]));
   // what's in the folder counts: a file dropped in by hand has no row in the list, only its name
   const tunes = new Map();
   for (const f of files) {
@@ -264,6 +339,15 @@ export async function readManifest() {
   if (!id) return null;
   const r = await api(`https://www.googleapis.com/drive/v3/files/${id}?alt=media`);
   return await r.json();
+}
+
+// A copy of the manifest as it was, under another name (made once).
+export async function backupManifest(name) {
+  const q = `name='${name}' and '${await ensureFolder()}' in parents and trashed=false`;
+  const r = await api(`https://www.googleapis.com/drive/v3/files?q=${enc(q)}&fields=files(id)&spaces=drive`);
+  if ((await r.json()).files?.length) return;
+  const id = await findManifestId();
+  if (id) await uploadFile(name, await downloadFile(id), 'application/json');
 }
 
 export async function writeManifest(obj) {
