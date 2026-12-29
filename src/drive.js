@@ -200,35 +200,46 @@ export async function listAudioFiles() {
 }
 
 // The songbook: a folder shared by the practice apps, with songbook.json (the
-// list) and MusicXML files, several per tune: "<title> - Chords", "- Head",
-// "- <player> Bassline", "- <player> Solo". Filled by cellobass-tools-utils/
-// songbook; only read here. Found by its list, as any folder may be called
-// "Songbook". → [{ title, files: [{ id, part, fingering }] }], or null when
-// there is no songbook.
+// list) and a folder per song holding its MusicXML files: "<title> - Chords",
+// "- Head", "- <player> Bassline", "- <player> Solo". (Files beside the list,
+// in no song's folder, count too.) Filled by cellobass-tools-utils/songbook;
+// only read here. Found by its list, as any folder may be called "Songbook".
+// → [{ title, files: [{ id, part, fingering }] }], or null when there is no
+// songbook.
 export async function listSongbook() {
   const q = "name='songbook.json' and 'me' in owners and trashed=false";
   const r = await api(`https://www.googleapis.com/drive/v3/files?q=${enc(q)}&fields=files(id,parents)&orderBy=createdTime&spaces=drive`);
   const book = (await r.json()).files?.find((f) => f.parents?.length);
   if (!book) return null;
   const rows = (await (await api(`https://www.googleapis.com/drive/v3/files/${book.id}?alt=media`)).json()).tunes || [];
-  const files = [];
-  let page = '';
-  do {
-    const fq = `'${book.parents[0]}' in parents and trashed=false`;
-    const fr = await api(`https://www.googleapis.com/drive/v3/files?q=${enc(fq)}&fields=nextPageToken,files(id,name)&spaces=drive&pageSize=1000${page && '&pageToken=' + enc(page)}`);
-    const j = await fr.json();
-    files.push(...(j.files || []));
-    page = j.nextPageToken || '';
-  } while (page);
+  const FOLDER = 'application/vnd.google-apps.folder';
+  const inside = async (ids) => {
+    const files = [];
+    const fq = `(${ids.map((id) => `'${id}' in parents`).join(' or ')}) and trashed=false`;
+    let page = '';
+    do {
+      const fr = await api(`https://www.googleapis.com/drive/v3/files?q=${enc(fq)}&fields=nextPageToken,files(id,name,mimeType,parents)&spaces=drive&pageSize=1000${page && '&pageToken=' + enc(page)}`);
+      const j = await fr.json();
+      files.push(...(j.files || []));
+      page = j.nextPageToken || '';
+    } while (page);
+    return files;
+  };
+  const top = await inside([book.parents[0]]);
+  const folders = new Map(top.filter((f) => f.mimeType === FOLDER).map((f) => [f.id, f.name]));
+  const ids = [...folders.keys()], some = [];
+  for (let i = 0; i < ids.length; i += 40) some.push(inside(ids.slice(i, i + 40))); // (one question per 40 songs)
+  const files = top.concat(...(await Promise.all(some)));
   // what's in the folder counts: a file dropped in by hand has no row in the list, only its name
   const tunes = new Map();
   for (const f of files) {
     if (!/\.(musicxml|mxl)$/i.test(f.name)) continue;
     const name = f.name.replace(/\.\w+$/, ''), m = name.match(/^(.+?) - ((?:.+ )?(?:chords|head|bassline|solo))$/i);
     const row = rows.find((t) => t.files?.some((x) => x.file === f.name));
-    const title = row?.title || (m ? m[1] : name);
+    const folder = folders.get(f.parents?.[0]); // (a file with a name of its own belongs to the song whose folder it's in)
+    const title = row?.title || folder || (m ? m[1] : name);
     if (!tunes.has(title)) tunes.set(title, { title, files: [] });
-    tunes.get(title).files.push({ id: f.id, part: m ? m[2] : 'Sheet music', fingering: !!row?.files.find((x) => x.file === f.name).fingering });
+    tunes.get(title).files.push({ id: f.id, part: m ? m[2] : folder && name !== folder ? name.replace(`${folder} - `, '') : 'Sheet music', fingering: !!row?.files.find((x) => x.file === f.name).fingering });
   }
   const order = (p) => ['chords', 'head'].indexOf(p.toLowerCase()) >>> 0; // chords, head, then the rest
   const out = [...tunes.values()].sort((a, b) => a.title.localeCompare(b.title));
