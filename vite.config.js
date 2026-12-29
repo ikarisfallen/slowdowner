@@ -19,7 +19,8 @@ export default defineConfig({
   // esbuild emit a __publicField helper that broke across pre-bundled chunks.
   esbuild: { target: 'esnext' },
   optimizeDeps: { esbuildOptions: { target: 'esnext' } },
-  build: { target: 'esnext' },
+  // two pages: the app, and the transcriber (opened from a project, on a computer)
+  build: { target: 'esnext', rollupOptions: { input: { main: 'index.html', transcribe: 'transcribe.html' } } },
   plugins: [
     VitePWA({
       registerType: 'autoUpdate',
@@ -42,6 +43,7 @@ export default defineConfig({
         // App shell is cached; audio files live in IndexedDB, not the SW cache.
         globPatterns: ['**/*.{js,css,html,svg,png,woff2}'],
         maximumFileSizeToCacheInBytes: 6 * 1024 * 1024,
+        navigateFallbackDenylist: [/transcribe\.html/],
       },
     }),
   ],

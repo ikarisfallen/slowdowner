@@ -167,9 +167,24 @@ export async function uploadFile(name, blob, mimeType = 'audio/mpeg', folder = n
   return (await r.json()).id;
 }
 
-export async function downloadFile(fileId) {
+// New content for a file the app uploaded before. → its modifiedTime
+export async function updateFile(id, blob, mimeType) {
+  const r = await api(`https://www.googleapis.com/upload/drive/v3/files/${id}?uploadType=media&fields=id,modifiedTime`, { method: 'PATCH', headers: { 'Content-Type': mimeType }, body: blob });
+  return (await r.json()).modifiedTime;
+}
+
+// onProgress(bytes so far, bytes in all or 0 when not known)
+export async function downloadFile(fileId, onProgress) {
   const r = await api(`https://www.googleapis.com/drive/v3/files/${fileId}?alt=media`);
-  return await r.blob();
+  if (!onProgress || !r.body) return await r.blob();
+  const total = Number(r.headers.get('Content-Length')) || 0, reader = r.body.getReader(), parts = [];
+  for (let got = 0; ;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    parts.push(value);
+    onProgress((got += value.length), total);
+  }
+  return new Blob(parts, { type: r.headers.get('Content-Type') || '' });
 }
 
 // Storage quota for the signed-in account (shared across Drive/Gmail/Photos).

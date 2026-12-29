@@ -1,3 +1,5 @@
+import { patched } from './sheets.js';
+
 // Minimal IndexedDB layer. Songs store the original audio blob so everything
 // works offline; loops and per-song settings are keyed by song id.
 const DB_NAME = 'slowdowner';
@@ -120,16 +122,55 @@ export function setScoreDriveId(songId, fileId) {
 
 // Change some of the score's settings (only those: the Drive id may have been
 // set by an upload meanwhile).
-export function patchScore(songId, patch) {
+// `id`: one of the project's own transcriptions instead (see sheets.js).
+export function patchScore(songId, patch, id = null) {
   return tx('songs', 'readwrite', async (s) => {
     const song = await reqP(s.get(songId));
-    if (!song?.settings?.score) return;
-    song.settings = { ...song.settings, score: { ...song.settings.score, ...patch } };
+    if (!song || (!id && !song.settings?.score)) return;
+    song.settings = patched(song.settings, id, patch);
     song.updatedAt = Date.now();
     s.put(song);
   });
 }
-export const setScoreSync = (songId, sync) => patchScore(songId, { sync });
+export const setScoreSync = (songId, sync, id = null) => patchScore(songId, { sync }, id);
+
+// This device's copy of a transcription's file: { blob, at, dirty }. (No
+// updatedAt bump.)
+export function patchSheetFile(songId, id, patch) {
+  return tx('songs', 'readwrite', async (s) => {
+    const song = await reqP(s.get(songId));
+    if (!song) return;
+    song.sheetFiles = { ...song.sheetFiles, [id]: { ...song.sheetFiles?.[id], ...patch } };
+    s.put(song);
+  });
+}
+
+// The transcriber's work on a stem that isn't saved to the project yet (kept on
+// this device only; null: none).
+export function setSheetDraft(songId, stem, work) {
+  return tx('songs', 'readwrite', async (s) => {
+    const song = await reqP(s.get(songId));
+    if (!song) return;
+    song.sheetDrafts = { ...song.sheetDrafts, [stem]: work };
+    s.put(song);
+  });
+}
+
+// Save a transcription: its entry in the settings (new, or over the one with
+// the same id), put on show, and its file, to be uploaded.
+export function saveSheet(songId, sheet, blob) {
+  return tx('songs', 'readwrite', async (s) => {
+    const song = await reqP(s.get(songId));
+    if (!song) throw new Error('This project is no longer on this device');
+    const list = song.settings?.sheets || [], old = list.find((x) => x.id === sheet.id), now = Date.now();
+    const next = { driveFileId: null, ...(old?.gone ? {} : old), ...sheet, savedAt: now, at: now };
+    song.settings = { ...song.settings, sheet: sheet.id, sheets: old ? list.map((x) => (x === old ? next : x)) : list.concat(next) };
+    song.sheetFiles = { ...song.sheetFiles, [sheet.id]: { ...song.sheetFiles?.[sheet.id], blob, dirty: true, saved: now } };
+    song.updatedAt = now;
+    s.put(song);
+    return song;
+  });
+}
 
 export function setMarkers(id, markers) {
   return tx('songs', 'readwrite', async (s) => {

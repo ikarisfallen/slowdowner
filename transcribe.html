@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Transcriber · Slowdowner</title>
+  <meta name="theme-color" content="#0f1116">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+</head>
+<body>
+  <header class="topbar">
+    <a class="btn" id="back-btn" href="./">← Slowdowner</a>
+    <h1 id="page-title">Transcriber</h1>
+    <label class="btn primary" for="file-input" data-files>Load audio…</label>
+    <input id="file-input" type="file" accept="audio/*,.mp3,.wav,.flac,.m4a,.ogg" hidden>
+    <label class="btn" for="chart-input" data-files title="MusicXML lead sheet with chord symbols (.musicxml, .xml, .mxl)">Load chord chart…</label>
+    <input id="chart-input" type="file" accept=".musicxml,.xml,.mxl" hidden>
+    <label class="btn" for="drums-input" data-files title="Optional: the full song (or a drum / no-bass stem) from the same recording, for listening in context and steadier beat tracking">Load track…</label>
+    <input id="drums-input" type="file" accept="audio/*,.mp3,.wav,.flac,.m4a,.ogg" hidden>
+    <span id="file-name" class="muted">No file loaded. Drop an isolated bass MP3 (and optionally a chord chart and the full song) anywhere.</span>
+    <div class="spacer"></div>
+    <span id="save-note" class="muted" role="status"></span>
+    <button id="drive-btn" class="btn" hidden>Send to Google Drive</button>
+    <button id="export-btn" class="btn" disabled>Export MusicXML</button>
+    <button id="save-btn" class="btn primary" hidden disabled>Save to project</button>
+  </header>
+
+  <div id="progress" class="progress" hidden><div class="bar"></div><span class="label"></span></div>
+
+  <main class="layout">
+    <section class="content">
+      <div class="transport">
+        <button id="play-btn" class="btn" disabled>▶ Play</button>
+        <button id="stop-btn" class="btn" disabled>■ Stop</button>
+        <button id="beat1-btn" class="btn" disabled title="Put the playhead on the start of a note (click in the piano roll), then press: that note lands exactly on the beat (Timing nudge) and becomes beat 1 of a bar">⌖ Beat 1 here</button>
+        <span id="time-display" class="mono">0:00.0 / 0:00.0</span>
+        <span class="seg-label">Speed</span>
+        <div id="speed-seg" class="seg" role="group" aria-label="Playback speed" title="Playback speed (pitch is kept)">
+          <button type="button" data-speed="0.25">0.25</button><button type="button" data-speed="0.5">0.5</button><button type="button" data-speed="0.75">0.75</button><button type="button" data-speed="1">1.0</button>
+        </div>
+        <label class="vol">Original <input id="vol-orig" type="range" min="0" max="1" step="0.01" value="0.9"></label>
+        <label class="check" title="Play the bass recording an octave higher (timing unchanged), to hear its pitch clearly"><input id="orig-8va" type="checkbox"> 8va</label>
+        <label class="check mute" title="Mute the bass recording (Ctrl+1 or Alt+1)"><input id="mute-orig" type="checkbox"> Mute</label>
+        <label class="vol">Transcription synth <input id="vol-synth" type="range" min="0" max="1" step="0.01" value="0.5"></label>
+        <label class="check" title="Play the transcription synth an octave higher, so it stands apart from the bass"><input id="synth-8va" type="checkbox"> 8va</label>
+        <label class="check mute" title="Mute the transcription synth (Ctrl+2 or Alt+2)"><input id="mute-synth" type="checkbox"> Mute</label>
+        <label class="vol" title="Eighth-note stab on each chord change (needs a chord chart)">Chords <input id="vol-chords" type="range" min="0" max="1" step="0.01" value="0.5"></label>
+        <label class="vol" title="The reference track (full song, drum or no-bass stem), for context">Track <input id="vol-track" type="range" min="0" max="1" step="0.01" value="0.6" disabled></label>
+        <label class="check mute" title="Mute the reference track (Ctrl+3 or Alt+3)"><input id="mute-track" type="checkbox"> Mute</label>
+        <label class="check"><input id="follow" type="checkbox" checked> Follow</label>
+        <div class="spacer"></div>
+        <button id="zoom-out" class="btn small" title="Zoom out (Ctrl+− or Ctrl+wheel)">−</button>
+        <button id="zoom-in" class="btn small" title="Zoom in (Ctrl+= or Ctrl+wheel)">+</button>
+      </div>
+
+      <div class="roll-wrap">
+        <canvas id="roll" tabindex="0"></canvas>
+      </div>
+      <input id="roll-scroll" type="range" min="0" max="1000" value="0" step="1" class="roll-scroll" aria-label="Scroll piano roll">
+      <div class="legend">
+        <span><i class="sw curve"></i>pitch curve</span>
+        <span><i class="sw raw"></i>detected note</span>
+        <span><i class="sw note"></i>quantised (in score)</span>
+        <span><i class="sw note-off"></i>non-chord tone</span>
+        <span><i class="sw onset"></i>onset</span>
+        <span><i class="sw edited"></i>edited by hand</span>
+        <span><i class="sw selected"></i>selected</span>
+        <span class="muted">Click empty space to seek, drag it to pan · click a note to select (Ctrl+click adds) · Shift+click inserts a note (on top of another to make a chord) · 3/4/5/6 set length (eighth/quarter/half/whole; also on a selected rest) · Delete removes · X toggles ghost note · Ctrl+C / Ctrl+X, then Ctrl+V pastes at the playhead (replacing what is there) · ↑/↓ semitone, Ctrl+↑/↓ octave · ←/→ step note to note (one pluck each) · Shift+←/→ extend the selection · Ctrl+←/→ move selection an eighth · Alt+←/→ shorter/longer · drag a note up/down (loops while held) · drag its edges to change length · drag a bar number at the top to move that barline (Shift: earlier bars too, double-click resets) · Alt+drag sets a loop (Alt+click removes it) · T while playing taps the downbeats · wheel to scroll · Ctrl+wheel or Ctrl +/− to zoom · Space to play · Ctrl/Alt+1 2 3 mute bass, synth, track</span>
+      </div>
+      <div class="edits-bar">
+        <span id="edits-count" class="muted"></span>
+        <button id="snap-quarter" class="btn small" title="Snap the selected notes' starts and lengths to quarter notes (Q)">♩ Quarters <kbd>Q</kbd></button>
+        <button id="snap-eighth" class="btn small" title="Snap the selected notes' starts and lengths to eighth notes (E)">♪ Eighths <kbd>E</kbd></button>
+        <button id="undo-edit" class="btn small" title="Undo last edit (Ctrl+Z)">Undo</button>
+        <button id="clear-edits" class="btn small">Clear edits</button>
+      </div>
+      <div id="stats" class="stats"></div>
+
+      <div class="sheet"><div id="sheet"><div class="placeholder">Load an isolated bass track to see the transcription.</div></div></div>
+    </section>
+    <aside class="params" id="params"></aside>
+  </main>
+
+  <script type="module" src="/src/transcribe/main.js"></script>
+</body>
+</html>

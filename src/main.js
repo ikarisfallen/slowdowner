@@ -3,13 +3,15 @@ import { createMultiEngine } from './engines/multi.js';
 import { initDiag, diagEngineConfig, diagLatency, diagSingleStem, diagWatchContext, diagBackgroundLight, diagBackgroundConfig, diagBlendWhileLocked, diagBlendMode, diagNote } from './diag.js';
 import { DEFAULT_CONFIG, BACKGROUND_CONFIG, BLEND_CONFIG, BLEND_SLOW_BELOW } from './engines/signalsmith.js';
 import { Waveform, computePeaks, markerColor } from './waveform.js';
-import { scoreText, parseScore, barAtQ, makeSyncMap, withSyncPoint, chordAt, degreeLabel, formOnlyXml, withoutDegreeText } from './score.js';
+import { scoreText, parseScore, barAtQ, makeSyncMap, withSyncPoint, chordAt, degreeLabel, formOnlyXml, withoutDegreeText, joinChorusMarks } from './score.js';
 import { ScoreView } from './scoreview.js';
+import { readGrid, drawGrid } from './chordgrid.js';
 import { createEqChain, EqGraph, normalizeEq, BUILTIN_PRESETS, EQ_TYPES, BAND_COLORS, hasGain, hasQ, cloneBands, defaultBands, F_MIN, F_MAX, Q_MIN, Q_MAX } from './eq.js';
 import { createGrader } from './gradeui.js';
 import * as db from './db.js';
 import * as drive from './drive.js';
 import * as projects from './projects.js';
+import * as sheets from './sheets.js';
 import { parseLalalai, prettyStem, stemRank } from './projects.js';
 
 // Normalize a song to a tracks array; single-track (legacy blob) songs wrap as one.
@@ -272,6 +274,12 @@ function render() {
       <h2>Slowdowner</h2>
       <button class="libbtn" data-open-library title="Open library">${ICON_LIBRARY}<span>Projects</span></button>
     </div>
+    <div class="startnote">
+      <span class="spin" id="startSpin" aria-hidden="true">⟳</span>
+      <div role="status"><b id="startHead">Opening…</b><p id="startMore"></p></div>
+      <button class="btn primary hidden" id="startBtn"></button>
+      <div class="startbar hidden" id="startBar"><i></i></div>
+    </div>
   </div>
 
   <div class="panel hidden" id="player">
@@ -282,6 +290,7 @@ function render() {
     <div class="wavewrap"><canvas class="wave" id="wave"></canvas><div class="waveloading hidden" id="waveLoading"><span class="spin">⟳</span> <span id="waveLoadingText">Loading…</span></div></div>
     <div class="wavetools">
       <span class="wavetools-l scorebar hidden" id="scoreBar">
+        <span class="seg sheetseg hidden" id="sheetSeg" role="group" aria-label="Sheet music on show"></span>
         <button class="chip" id="scoreSyncBtn" title="Line the sheet music up with the recording">Sync</button>
         <span class="muted scorestatus" id="scoreStatus"></span>
       </span>
@@ -380,11 +389,16 @@ function render() {
       <label class="btn scoreadd" id="scoreAddBtn" title="Add a MusicXML file (.mxl or .musicxml, e.g. exported from MuseScore)"><span id="scoreAddLabel">Add…</span><input type="file" id="scoreFile" hidden /></label>
       <button class="btn ghost hidden" id="scoreRemove">Remove</button>
     </div>
+    <div class="control scorectl transcribectl">
+      <span class="muted scorectl-label">Write down the notes of</span>
+      <select id="transcribeStem" class="eqselect" aria-label="Stem to transcribe"></select>
+      <button class="btn" id="transcribeGo" title="Opens the transcriber: it writes the notes from the sound, you correct them and save them in this project">Transcribe</button>
+    </div>
     <label class="scoreopt hidden" id="scoreFormOpt"><input type="checkbox" id="scoreForm" /> Keep the form going to the end of the track (empty bars with the chords)</label>
     <label class="scoreopt hidden" id="scoreDegOpt"><input type="checkbox" id="scoreDeg" /> Chord degrees under the notes</label>
     <div class="scorelayout hidden" id="scoreLayoutOpt">
       <span class="scorelayout-item"><span class="muted">Bars per line</span>
-        <span class="seg">${[1, 2, 3, 4, 6, 8].map((n) => `<button class="seg-btn" data-bpl="${n}">${n}</button>`).join('')}</span></span>
+        <span class="seg">${[1, 2, 3, 4, 6, 8, 12, 16].map((n) => `<button class="seg-btn" data-bpl="${n}">${n}</button>`).join('')}</span></span>
       <span class="scorelayout-item"><span class="muted">Size</span>
         <span class="seg">${['S', 'M', 'L'].map((z) => `<button class="seg-btn" data-ssize="${z}">${z}</button>`).join('')}</span></span>
     </div>
@@ -687,13 +701,55 @@ async function decodeBlob(blob) {
   return await ctx.decodeAudioData(arr.slice(0));
 }
 
-async function loadSong(song, { autoplay = false } = {}) {
+let loadNo = 0; // (another project picked while one is loading: the first gives up)
+let loadingSong = false, playWhenLoaded = false;
+async function loadSong(song, opts) {
+  const no = ++loadNo;
+  playWhenLoaded = false;
+  setLoading(true);
+  try { await openSong(song, opts, () => no !== loadNo); } finally { if (no === loadNo) setLoading(false); }
+  if (no === loadNo && playWhenLoaded && state.engine) { playWhenLoaded = false; togglePlay(); }
+}
+// Until a project is open only Play (it plays once it can) and Projects work: a
+// marker placed now would be saved over the ones it has.
+function setLoading(on) {
+  loadingSong = on;
+  const play = $('#playBtn');
+  for (const part of $('#player').children) {
+    if (part.classList.contains('playerhead')) continue;
+    if (part.contains(play)) for (const b of play.parentElement.children) { if (b !== play) b.inert = on; }
+    else part.inert = on;
+  }
+  $('#player').classList.toggle('loading', on);
+}
+// Engines set up on the audio render thread, which only runs when the context is
+// active. A project opened with a tap has it at once; one that opens by itself
+// may have to wait: browsers allow no sound before the first tap or key.
+async function soundOn(ctx, stale) { // → whether it is on
+  if (ctx.state === 'running') return true;
+  const EVENTS = ['pointerdown', 'pointerup', 'click', 'keydown'];
+  const running = new Promise((r) => {
+    const see = () => { if (ctx.state === 'running' || ctx.state === 'closed') { ctx.removeEventListener('statechange', see); r(ctx.state === 'running'); } };
+    ctx.addEventListener('statechange', see);
+  });
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms, null));
+  ctx.resume().catch(() => {});
+  let on = await Promise.race([running, wait(400)]);
+  if (on !== null || stale()) return !!on;
+  showWaveLoading('Ready. Tap anywhere to turn the sound on', true);
+  let tapped;
+  const tap = new Promise((r) => { tapped = () => { ctx.resume().catch(() => {}); r(); }; });
+  EVENTS.forEach((e) => window.addEventListener(e, tapped, true));
+  on = await Promise.race([running, tap.then(() => wait(6000))]); // (still nothing: there is no working output)
+  EVENTS.forEach((e) => window.removeEventListener(e, tapped, true));
+  return !!on;
+}
+
+async function openSong(song, { autoplay = false } = {}, stale) {
   stopPlayback();
   grader.reset();
-  // Engines set up on the audio render thread, which only runs when the context
-  // is active — resume it now (loading is triggered by a user gesture).
   const ctx = ensureAudio();
-  if (ctx.state === 'suspended') { try { await ctx.resume(); } catch {} }
+  if (ctx.state === 'suspended') ctx.resume().catch(() => {}); // (now, while the tap that opened it counts)
   state.song = song;
   try { localStorage.setItem('lastSongId', song.id); } catch {}
   state.speed = song.settings?.speed ?? 1;
@@ -713,7 +769,8 @@ async function loadSong(song, { autoplay = false } = {}) {
     const td = trackDefs[i];
     let blob = td.blob;
     if (!blob) {
-      try { blob = await ensureTrackBlob(song, td); } catch (e) { console.error(e); }
+      try { blob = await ensureTrackBlob(song, td, stale); } catch (e) { console.error(e); }
+      if (stale()) return;
     }
     if (!blob) {
       // A stem (or single-track Drive song) isn't downloaded yet — back out so
@@ -726,6 +783,7 @@ async function loadSong(song, { autoplay = false } = {}) {
     }
     showWaveLoading(`Loading “${song.name}”… (${i + 1}/${trackDefs.length})`);
     const buf = await decodeBlob(blob);
+    if (stale()) return;
     buffers.push(buf);
     const mixKey = td.stem || td.id || String(i);
     const mix = (Array.isArray(savedMix) ? savedMix[i] : savedMix[mixKey]) || {};
@@ -753,11 +811,17 @@ async function loadSong(song, { autoplay = false } = {}) {
 
   // fresh engine (one Signalsmith engine per stem)
   if (state.engine) { state.engine.dispose(); state.engine = null; }
+  const on = await soundOn(ctx, stale);
+  if (stale()) return;
+  if (!on) { hideWaveLoading(); showAudioFailBanner(); return; }
   try {
-    state.engine = await buildEngine();
+    const engine = await buildEngine();
+    if (stale()) { engine.dispose(); return; }
+    state.engine = engine;
     await state.engine.load(loadedTracks.slice(0, diagSingleStem() ? 1 : undefined).map((t) => ({ buffer: t.buffer, name: t.name, volume: t.volume })));
-    loadedTracks.forEach((t, i) => { if (t.muted) state.engine.setTrackMuted(i, true); });
+    loadedTracks.forEach((t, i) => { if (t.muted) engine.setTrackMuted(i, true); });
   } catch (err) {
+    if (stale()) return;
     console.error('Engine load failed:', err);
     state.engine = null;
     hideWaveLoading();
@@ -765,6 +829,7 @@ async function loadSong(song, { autoplay = false } = {}) {
     showAudioFailBanner();
     return; // don't rethrow — avoid an uncaught rejection
   }
+  if (stale()) return;
   renderTrackMix();
   prepareBlendSoon(300);
 
@@ -797,7 +862,8 @@ async function loadSong(song, { autoplay = false } = {}) {
 
   if (autoplay) togglePlay();
 }
-function showWaveLoading(text) {
+function showWaveLoading(text, tap = false) { // tap: nothing going on, waiting for one
+  $('#waveLoading')?.classList.toggle('tap', tap);
   const t = $('#waveLoadingText'); if (t) t.textContent = text || 'Loading…';
   $('#waveLoading')?.classList.remove('hidden');
 }
@@ -942,6 +1008,7 @@ function loop(ts) {
 }
 
 async function togglePlay() {
+  if (loadingSong) { playWhenLoaded = true; return; } // (plays once it can)
   // If the audio graph died (device error), rebuild it on this user gesture —
   // a gesture gives resume() the best chance of succeeding.
   if (!state.engine || (state.audioCtx && state.audioCtx.state === 'closed')) {
@@ -1655,8 +1722,8 @@ function refreshScoreMarks(force = false) {
 }
 
 // ---------- sheet music ----------
-// A MusicXML score per song (settings.score = { name, ext, driveFileId (its own file) or bookId (a tune in the songbook), sync,
-// form }), lined up with the recording by sync points [{ q, t }]: q = quarter
+// The chords (settings.score = { name, ext, driveFileId (its own file) or bookId (a tune in the songbook), sync,
+// form }) and the notes transcribed from the recording (settings.sheets), one of them on show (see sheets.js), lined up with the recording by sync points [{ q, t }]: q = quarter
 // notes along the track's bars (above), t = song seconds. The file itself is
 // kept locally on the song and uploaded to Drive next to the audio.
 let scoreView = null; // the score with its notes (chorus 1)
@@ -1664,7 +1731,8 @@ let formView = null; // the empty form (choruses 2, 3 …)
 let shownChorus = 0;
 let shownForm = false;
 let scoreGen = 0;
-const scoreCfg = () => state.song?.settings?.score || null;
+const scoreId = () => sheets.shownId(state.song); // (null: the chords)
+const scoreCfg = () => sheets.cfgOf(state.song, scoreId());
 const activeView = () => (shownForm ? formView : scoreView);
 
 function ensureScoreView() {
@@ -1689,7 +1757,7 @@ async function ensureFormLoaded() {
   sc.formLoading = true;
   let ok = false;
   try {
-    ok = await ensureFormView().load(formOnlyXml(sc.text), sc.parsed.lens);
+    ok = await ensureFormView().load(formOnlyXml(sc.text), sc.parsed.lens, { grid: chordsOnly });
   } catch (e) {
     console.error('The empty form failed:', e);
   }
@@ -1727,7 +1795,8 @@ function showChorus(k) {
 function updatePins() {
   const sc = state.score;
   if (!sc) return;
-  const P = scoreCfg()?.sync || [], base = shownChorus * sc.parsed.totalQ;
+  // (a transcription has a point at every bar: shown only while lining it up)
+  const P = scoreId() && !state.scoreSync ? [] : scoreCfg()?.sync || [], base = shownChorus * sc.parsed.totalQ;
   const ms = sc.parsed.bars.filter((b) => P.some((p) => Math.abs(p.q - (base + b.startQ)) < 1e-6)).map((b) => b.m);
   for (const v of [scoreView, formView]) if (v?.ready) v.setPins(v === activeView() ? ms : []);
 }
@@ -1742,34 +1811,42 @@ function showSelected() {
   for (const v of [scoreView, formView]) if (v?.ready) v.setSelected(v === activeView() ? m : null);
 }
 
-async function ensureScoreBlob(song) {
-  if (song.scoreBlob) return song.scoreBlob;
-  const id = scoreFileId(song);
-  if (id && drive.isConnected()) {
-    const at = await drive.modifiedTime(id), blob = await drive.downloadFile(id);
+// Keep a sheet's file on this device (id null: the chords).
+async function storeScoreFile(song, id, blob, at) {
+  if (id) {
+    await db.patchSheetFile(song.id, id, { blob, at });
+    song.sheetFiles = { ...song.sheetFiles, [id]: { ...song.sheetFiles?.[id], blob, at } };
+  } else {
     await db.patchSong(song.id, { scoreBlob: blob, scoreAt: at });
     song.scoreBlob = blob;
     song.scoreAt = at;
+  }
+}
+async function ensureScoreBlob(song, id) {
+  const f = sheets.fileOf(song, id);
+  if (f.blob) return f.blob;
+  const file = sheets.driveIdOf(sheets.cfgOf(song, id));
+  if (file && drive.isConnected()) {
+    const at = await drive.modifiedTime(file), blob = await drive.downloadFile(file);
+    await storeScoreFile(song, id, blob, at);
     return blob;
   }
   return null;
 }
-const scoreFileId = (song) => song.settings?.score?.driveFileId || song.settings?.score?.bookId || null;
 // Has the file been saved again in Drive (in MuseScore, say) since this device
 // fetched it? Then show the new one.
-async function refreshScoreFile(song, gen) {
-  const id = scoreFileId(song);
-  if (!id || !song.scoreBlob || !drive.isConnected()) return;
+async function refreshScoreFile(song, id, gen) {
+  const fileId = () => sheets.driveIdOf(sheets.cfgOf(song, id));
+  const file = fileId(), had = sheets.fileOf(song, id);
+  if (!file || !had.blob || had.dirty || !drive.isConnected()) return;
   try {
-    const at = await drive.modifiedTime(id);
-    if (at === song.scoreAt) return;
-    const blob = await drive.downloadFile(id);
-    const changed = (await blob.text()) !== (await song.scoreBlob.text());
+    const at = await drive.modifiedTime(file);
+    if (at === had.at) return;
+    const blob = await drive.downloadFile(file);
+    const changed = (await blob.text()) !== (await had.blob.text());
     if (changed) parseScore(await scoreText(blob)); // (unreadable: keep the one that works)
-    if (scoreFileId(song) !== id) return;
-    await db.patchSong(song.id, { scoreBlob: blob, scoreAt: at });
-    song.scoreBlob = blob;
-    song.scoreAt = at;
+    if (fileId() !== file) return;
+    await storeScoreFile(song, id, blob, at);
     if (changed && gen === scoreGen && !state.scoreSync) loadScore(song);
   } catch (e) { console.warn('Sheet music not refreshed:', e.message); }
 }
@@ -1798,24 +1875,29 @@ async function loadScore(song) {
   $('#scoreStrip').style.minHeight = $('#formStrip').style.minHeight = '';
   showScoreMsg('');
   syncScoreUI();
-  if (!song?.settings?.score) return;
+  if (!scoreCfg()) return;
+  const id = scoreId();
   $('#scoreWrap').classList.remove('hidden'); // laid out before drawing (the view measures it)
   showScoreMsg('Loading sheet music…');
   try {
-    const blob = await ensureScoreBlob(song);
+    const blob = await ensureScoreBlob(song, id);
     if (gen !== scoreGen) return;
     if (!blob) { showScoreMsg('The sheet music isn’t on this device yet: connect Google Drive to fetch it.'); return; }
     const text = await scoreText(blob);
     const parsed = parseScore(text);
+    chordsOnly = !!parsed.chords.length && !parsed.notes.some((n) => n.length);
+    ensureScoreView().setLayout(scoreLayout());
+    formView?.setLayout(scoreLayout());
     // (degrees the file carries itself make way for the app's own row)
     ensureScoreView().setDegrees(degreeInfo(parsed));
-    const ok = await scoreView.load(parsed.chords.length ? withoutDegreeText(text) : text, parsed.lens);
+    scoreView.tempoMark = !id;
+    const ok = await scoreView.load(joinChorusMarks(parsed.chords.length ? withoutDegreeText(text) : text), parsed.lens, { grid: chordsOnly });
     if (gen !== scoreGen || !ok) return;
     state.score = { parsed, map: null, text };
     showScoreMsg('');
     rebuildScoreMap();
     fitStrips();
-    refreshScoreFile(song, gen);
+    refreshScoreFile(song, id, gen);
   } catch (e) {
     console.error('Sheet music failed:', e);
     if (gen === scoreGen) showScoreMsg(`Couldn’t show the sheet music: ${e.message}`);
@@ -1856,12 +1938,15 @@ function applyDegrees() {
   refitStrips();
 }
 
-// How the music is laid out (per device): bars per line (2 on a phone, 4
-// on a wider screen, unless picked) and the size of the notes.
+// How the music is laid out (per device): bars per line (2 on a phone, 4 on a
+// wider screen, unless picked; twice that where there are only chords, picked
+// apart from it) and the size of the notes.
+let chordsOnly = false; // the sheet on show has no notes
+const barsKey = () => (chordsOnly ? 'scoreBarsPerLineChords' : 'scoreBarsPerLine');
 const SCORE_SIZES = { S: 0.82, M: 1, L: 1.2 };
 function scoreLayout() {
   const narrow = matchMedia('(max-width: 600px)').matches;
-  const bpl = Number(localStorage.getItem('scoreBarsPerLine')) || (narrow ? 2 : 4);
+  const bpl = Math.min(narrow ? 8 : 16, Number(localStorage.getItem(barsKey())) || (narrow ? 2 : 4) * (chordsOnly ? 2 : 1)); // (a phone held upright has no room for 12)
   const size = SCORE_SIZES[localStorage.getItem('scoreSize')] ? localStorage.getItem('scoreSize') : 'M';
   return { barsPerLine: bpl, zoom: (narrow ? 0.75 : 0.9) * SCORE_SIZES[size], size };
 }
@@ -1889,9 +1974,10 @@ function refitStrips() {
 // "Keep the form going" on / off (per song, synced).
 function setScoreForm(on) {
   const song = state.song;
-  if (!song?.settings?.score) return;
-  song.settings = { ...song.settings, score: { ...song.settings.score, form: on } };
-  db.patchScore(song.id, { form: on }).then(schedulePush);
+  if (!scoreCfg()) return;
+  const id = scoreId();
+  song.settings = sheets.patched(song.settings, id, { form: on });
+  db.patchScore(song.id, { form: on }, id).then(schedulePush);
   rebuildScoreMap();
   syncScoreUI();
   updateScoreCursor(scorePos());
@@ -1970,6 +2056,7 @@ function toggleScoreSync(force) {
     const i = q > 0 ? tBarAtQ(q) : 0;
     state.scoreSel = i < 0 ? 0 : i;
   }
+  updatePins();
   syncScoreUI();
   updateScoreCursor(scorePos());
 }
@@ -2006,13 +2093,14 @@ function scoreClear() {
 let scorePersistTimer;
 function setScoreSync(points) {
   const song = state.song;
-  if (!song?.settings?.score) return;
-  song.settings = { ...song.settings, score: { ...song.settings.score, sync: points } };
+  if (!scoreCfg()) return;
+  const sheet = scoreId();
+  song.settings = sheets.patched(song.settings, sheet, { sync: points });
   rebuildScoreMap();
   updateScoreCursor(scorePos());
   clearTimeout(scorePersistTimer);
   const id = song.id;
-  scorePersistTimer = setTimeout(() => db.setScoreSync(id, points).then(schedulePush), 600);
+  scorePersistTimer = setTimeout(() => db.setScoreSync(id, points, sheet).then(schedulePush), 600);
 }
 
 function syncScoreUI() {
@@ -2022,11 +2110,12 @@ function syncScoreUI() {
   $('#scoreWrap').classList.toggle('hidden', !cfg);
   $('#scoreBar').classList.toggle('hidden', !cfg);
   $('#scoreName').textContent = cfg ? cfg.name : '';
-  $('#scoreAddLabel').textContent = cfg ? 'Replace…' : 'Add…';
+  $('#scoreAddLabel').textContent = state.song?.settings?.score ? 'Replace…' : 'Add…';
   $('#scoreRemove').classList.toggle('hidden', !cfg);
-  $('#scoreDegOpt').classList.toggle('hidden', !sc?.parsed.chords.length);
+  syncSheetSeg();
+  $('#scoreDegOpt').classList.toggle('hidden', !sc?.parsed.chords.length || chordsOnly);
   $('#scoreDeg').checked = showDegrees;
-  $('#scoreFormOpt').classList.toggle('hidden', !sc);
+  $('#scoreFormOpt').classList.toggle('hidden', !sc || !!scoreId()); // (a transcription covers the whole track)
   $('#scoreLayoutOpt').classList.toggle('hidden', !sc);
   syncScoreLayoutUI();
   $('#scoreForm').checked = formOn();
@@ -2049,6 +2138,51 @@ function syncScoreUI() {
   showSelected();
   updateWaveBars();
   grader.sync();
+}
+
+// Which sheet is on show: the chords, or the notes of a stem that was transcribed.
+function syncSheetSeg() {
+  const seg = $('#sheetSeg'), song = state.song, notes = sheets.sheetsOf(song), chords = song?.settings?.score;
+  const all = [...(chords ? [[null, sheets.scoreLabel(chords)]] : []), ...notes.map((s) => [s.id, s.name])];
+  seg.classList.toggle('hidden', all.length < 2);
+  seg.replaceChildren(...all.map(([id, name]) => {
+    const b = document.createElement('button');
+    b.className = 'seg-btn';
+    b.classList.toggle('on', id === scoreId());
+    b.setAttribute('aria-pressed', String(id === scoreId()));
+    b.textContent = name;
+    b.onclick = () => showSheet(id);
+    return b;
+  }));
+  syncTranscribe();
+}
+async function showSheet(id) {
+  const song = state.song;
+  if (!song || id === scoreId()) return;
+  song.settings = { ...song.settings, sheet: id };
+  await db.updateSongSettings(song.id, { sheet: id });
+  schedulePush();
+  if (state.song === song) await loadScore(song);
+}
+
+// Writing down a stem's notes: the transcriber, a page of its own (transcribe.html,
+// on a computer only). It reads the project from this device's store and saves
+// the notes back into it.
+function syncTranscribe() {
+  const song = state.song, sel = $('#transcribeStem');
+  if (!song) return;
+  const list = state.tracks.map((t) => ({ key: t.stem || t.id, name: t.name })), had = sheets.sheetsOf(song);
+  const first = (scoreId() && sheets.cfgOf(song, scoreId()).stem) || list.find((t) => /^bass$/i.test(t.key))?.key || list.find((t) => /bass/i.test(t.key) && !/no.?bass/i.test(t.key))?.key || list[0]?.key;
+  const key = [song.id, first, ...list.map((t) => t.key)].join('|');
+  if (sel.dataset.key !== key) {
+    sel.dataset.key = key;
+    sel.replaceChildren(...list.map((t) => new Option(list.length > 1 ? t.name : 'The whole recording', t.key, false, t.key === first)));
+  }
+  $('#transcribeGo').textContent = had.some((s) => s.stem === sel.value) ? 'Edit the notes' : 'Transcribe';
+}
+function openTranscriber() {
+  stopPlayback();
+  location.href = `${import.meta.env.BASE_URL}transcribe.html#${new URLSearchParams({ project: state.song.id, stem: $('#transcribeStem').value })}`;
 }
 
 // `bookId`: it is this file in the songbook, not one of the project's own.
@@ -2075,10 +2209,10 @@ async function attachScore(file, bookId = null) {
   };
   if (old?.driveFileId && drive.isConnected()) drive.deleteFile(old.driveFileId);
   await db.patchSong(song.id, { scoreBlob: blob, scoreAt: null });
-  await db.updateSongSettings(song.id, { score: cfg });
+  await db.updateSongSettings(song.id, { score: cfg, sheet: null });
   song.scoreBlob = blob;
   song.scoreAt = null;
-  song.settings = { ...song.settings, score: cfg };
+  song.settings = { ...song.settings, score: cfg, sheet: null };
   schedulePush();
   toast(`Sheet music added (${parsed.measures} bars)`);
   await loadScore(song);
@@ -2174,8 +2308,18 @@ async function pickTune(name, id) {
 
 async function removeScore() {
   const song = state.song;
-  const cfg = song?.settings?.score;
+  const cfg = scoreCfg(), id = scoreId();
   if (!cfg) return;
+  if (id) { // a transcription
+    if (!confirm(`Delete the notes of “${cfg.name}”? What was transcribed and corrected is lost.`)) return;
+    if (cfg.driveFileId && drive.isConnected()) drive.deleteFile(cfg.driveFileId);
+    song.settings = sheets.without(song.settings, id);
+    await db.setSheetDraft(song.id, cfg.stem, null);
+    await db.updateSongSettings(song.id, { sheet: null, sheets: song.settings.sheets });
+    schedulePush();
+    await loadScore(song);
+    return;
+  }
   if (!confirm('Remove the sheet music from this song? Its sync points go too.')) return;
   if (cfg.driveFileId && drive.isConnected()) drive.deleteFile(cfg.driveFileId);
   await db.setScoreBlob(song.id, null);
@@ -2192,15 +2336,19 @@ async function refreshScoreFromDb() {
   if (!song) return;
   const fresh = await db.getSong(song.id);
   if (!fresh || state.song !== song) return;
-  const a = song.settings?.score || null, b = fresh.settings?.score || null;
-  if (JSON.stringify(a) === JSON.stringify(b)) return;
-  const fileOf = (x) => x?.driveFileId || x?.bookId || null;
-  const fileChanged = fileOf(a) !== fileOf(b) && !(a && !fileOf(a) && b?.driveFileId); // (not just our own upload finishing)
-  song.settings = { ...song.settings, score: b };
-  if (fileChanged || !a !== !b) {
+  const seen = (x) => { const id = sheets.shownId(x), cfg = sheets.cfgOf(x, id); return cfg && [id, sheets.driveIdOf(cfg), cfg.savedAt || 0]; };
+  const all = (x) => JSON.stringify([x.settings?.score || null, x.settings?.sheet || null, x.settings?.sheets || []]);
+  if (all(song) === all(fresh)) return;
+  const a = seen(song), b = seen(fresh);
+  const other = !a !== !b || (a && (a[0] !== b[0] || a[2] !== b[2] || (a[1] !== b[1] && !(!a[1] && b[1])))); // (not just our own upload finishing)
+  const { score = null, sheet = null, sheets: list } = fresh.settings || {};
+  if (state.scoreSync && other) return; // (busy lining it up: later)
+  song.settings = { ...song.settings, score, sheet, ...(list ? { sheets: list } : {}) };
+  song.sheetFiles = fresh.sheetFiles;
+  if (other) {
     song.scoreBlob = fresh.scoreBlob || null;
     song.scoreAt = fresh.scoreAt || null;
-    if (!state.scoreSync) loadScore(song);
+    loadScore(song);
   } else if (!state.scoreSync) {
     rebuildScoreMap();
     syncScoreUI();
@@ -2301,15 +2449,30 @@ async function syncNow({ quiet = false } = {}) { // → whether it went well
   syncing = true;
   outOfSpace = false;
   lastSyncAt = Date.now();
-  if (!quiet) updateSyncStatus('Syncing…');
+  const say = (more, part = 0) => { // where it is (saving an edit just says so)
+    if (!quiet) updateSyncStatus(more, true);
+    start = { phase: 'busy', more, part };
+    showStart();
+    clearTimeout(slow);
+    slow = setTimeout(() => { start.more = 'Still waiting for Google Drive. The connection may be slow.'; showStart(); if (!quiet) updateSyncStatus('Waiting for Drive…', true); }, 12000);
+  };
+  let slow, shown = Date.now();
+  const first = !songCount;
+  $('#syncNow').disabled = true;
+  say('Checking Google Drive…');
   try {
-    await uploadPending();          // push any local-only songs up first
-    const lib = await projects.readDrive(state.song?.id); // what the Drive folder holds
+    await uploadPending((name) => say(`Uploading ${name}…`)); // push any local-only songs up first
+    const lib = await projects.readDrive(state.song?.id, (n, of, name) => {
+      say(`Reading ${n} of ${of}: ${name}`, n / of);
+      if (first && Date.now() - shown > 1000) { shown = Date.now(); renderSongList(); } // (those already here can be opened)
+    }); // what the Drive folder holds
+    say('Bringing everything in line…', 1);
     const remote = await drive.readManifest();
     if (remote) await applyManifest(remote); // loops/settings of songs without a project.json
     await projects.saveProjects();
     await drive.writeManifest(await buildManifest());
     folderPlan = await projects.planFolders(lib);
+    start = { phase: 'ok' };
     await renderSongList();
     refreshScoreFromDb();
     autoOpenLast(); // a freshly-synced song may be the last one you had open
@@ -2320,6 +2483,7 @@ async function syncNow({ quiet = false } = {}) { // → whether it went well
     return true;
   } catch (e) {
     console.error('Sync failed:', e);
+    start = { phase: 'error', more: navigator.onLine === false ? 'This device is offline.' : outOfSpace ? 'It is full: free up some space.' : 'Something went wrong on the way.' };
     updateSyncUi(); // if the token expired, show Connect again
     if (outOfSpace) {
       updateSyncStatus('Google Drive is full — free up space');
@@ -2330,54 +2494,23 @@ async function syncNow({ quiet = false } = {}) { // → whether it went well
       if (editToastPending) { showSyncToast('Save failed', true); editToastPending = false; }
     }
   } finally {
+    clearTimeout(slow);
     syncing = false;
+    $('#syncNow').disabled = false;
+    renderSongList();
   }
 }
 
-// Upload songs added locally that aren't in Drive yet (single-track blobs and
-// multi-track stems). A Drive out-of-space error aborts the run and is surfaced.
+// Upload what isn't in Drive yet. A Drive out-of-space error aborts the run and is surfaced.
 let outOfSpace = false;
-async function uploadPending() {
-  const songs = await db.getSongs();
-  for (const s of songs) {
-    const sc = s.settings?.score;
-    const waiting = s.tracks?.length ? s.tracks.some((t) => !t.driveFileId && t.blob) : !s.driveFileId && s.blob;
-    if (!waiting && !(sc && !sc.driveFileId && !sc.bookId && s.scoreBlob)) continue;
-    const folder = await projects.folderFor(s);
-    if (s.tracks && s.tracks.length) {
-      for (const t of s.tracks) {
-        if (t.driveFileId || !t.blob) continue;
-        const fname = t.filename || `${s.name}_${t.stem || t.name}_split_by_lalalai.mp3`;
-        try {
-          const fileId = await drive.uploadFile(fname, t.blob, t.blob.type || 'audio/mpeg', folder);
-          await db.setTrackDrive(s.id, t.id, fileId);
-        } catch (e) {
-          console.error('Upload failed for', fname, e);
-          if (drive.isQuotaError(e)) { outOfSpace = true; throw e; }
-        }
-      }
-    } else if (!s.driveFileId && s.blob) {
-      try {
-        const fileId = await drive.uploadFile(s.name + '.mp3', s.blob, s.blob.type || 'audio/mpeg', folder);
-        await db.setSongDrive(s.id, fileId);
-      } catch (e) {
-        console.error('Upload failed for', s.name, e);
-        if (drive.isQuotaError(e)) { outOfSpace = true; throw e; }
-      }
-    }
-    // sheet music (not an audio file, so the folder scan never mistakes it for a song)
-    if (sc && !sc.driveFileId && !sc.bookId && s.scoreBlob) {
-      const mxl = sc.ext === 'mxl';
-      try {
-        const fileId = await drive.uploadFile(`${s.name} (sheet music).${mxl ? 'mxl' : 'musicxml'}`, s.scoreBlob,
-          mxl ? 'application/vnd.recordare.musicxml' : 'application/vnd.recordare.musicxml+xml', folder);
-        await db.setScoreDriveId(s.id, fileId);
-        if (state.song?.id === s.id && state.song.settings?.score) state.song.settings.score = { ...state.song.settings.score, driveFileId: fileId };
-      } catch (e) {
-        console.error('Upload failed for the sheet music of', s.name, e);
-        if (drive.isQuotaError(e)) { outOfSpace = true; throw e; }
-      }
-    }
+async function uploadPending(onFile) {
+  try {
+    await projects.uploadPending((songId, sheetId, driveFileId) => {
+      if (state.song?.id === songId) state.song.settings = sheets.patched(state.song.settings, sheetId, { driveFileId });
+    }, onFile);
+  } catch (e) {
+    if (drive.isQuotaError(e)) outOfSpace = true;
+    throw e;
   }
 }
 
@@ -2395,7 +2528,7 @@ async function updateQuotaStatus() {
     const q = info?.storageQuota;
     if (q && q.limit) {
       const free = Math.max(0, Number(q.limit) - Number(q.usage || 0));
-      updateSyncStatus(`${fmtBytes(free)} free on Drive`);
+      updateSyncStatus(`Synced ${new Date(lastSyncAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })} · ${fmtBytes(free)} free on Drive`);
     }
   } catch { /* ignore */ }
 }
@@ -2411,13 +2544,11 @@ function schedulePush() {
 }
 
 // Download the audio blob from Drive on demand and cache it locally.
-async function ensureBlob(song) {
+async function ensureBlob(song, stale) {
   if (song.blob) return song.blob;
   if (song.driveFileId && drive.isConnected()) {
-    updateSyncStatus('Downloading “' + song.name + '”…');
-    const blob = await drive.downloadFile(song.driveFileId);
+    const blob = await fetchAudio(song.driveFileId, song.name, stale);
     await db.setSongBlob(song.id, blob);
-    updateSyncStatus('Connected');
     return blob;
   }
   return null;
@@ -2425,22 +2556,60 @@ async function ensureBlob(song) {
 
 // Get a stem's audio blob. Multi-track stems are stored locally (not yet synced
 // to Drive); the legacy single-track blob lives on the song and may need a fetch.
-async function ensureTrackBlob(song, track) {
+async function ensureTrackBlob(song, track, stale) {
   if (track.blob) return track.blob;
-  if (track.id === 'main' && !song.tracks) return await ensureBlob(song);
+  if (track.id === 'main' && !song.tracks) return await ensureBlob(song, stale);
   if (track.driveFileId && drive.isConnected()) {
-    updateSyncStatus('Downloading “' + (track.name || song.name) + '”…');
-    const blob = await drive.downloadFile(track.driveFileId);
+    const blob = await fetchAudio(track.driveFileId, [song.name, track.name].filter(Boolean).join(' · '), stale);
     await db.setTrackBlob(song.id, track.id, blob);
-    updateSyncStatus('Connected');
     return blob;
   }
   return null;
 }
 
-function updateSyncStatus(text) {
+function updateSyncStatus(text, busy = false) {
   const el2 = $('#syncStatus');
-  if (el2) el2.textContent = text;
+  if (!el2) return;
+  el2.textContent = text;
+  el2.classList.toggle('busy', busy);
+}
+
+// The start screen (no project open): what is going on, and what you can do.
+let start = { phase: 'off' }; // off (not connected), busy, ok, error; more: a line about it; part: how far, 0..1
+let songCount = null; // (not known yet)
+function showStart() {
+  if (songCount === null) return; // ("Opening…")
+  const { phase, more = '', part = 0 } = start, n = songCount, have = n === 1 ? '1 project' : `${n} projects`;
+  const signIn = !!drive.getClientId() && !drive.isConnected();
+  const [head, text, button, go] =
+    phase === 'busy' ? [n ? have : 'Getting your projects from Google Drive', more, n && 'Open projects', openLibrary]
+    : phase === 'ok' ? (n ? [have, 'Up to date with Google Drive. Pick one to start.', 'Open projects', openLibrary]
+      : ['No projects yet', 'Add a recording under Projects, or put a folder with audio in “Slowdowner” in your Google Drive.', 'Open projects', openLibrary])
+    : signIn ? ['Not connected to Google Drive', n ? `Connect to get what changed on your other devices. ${n === 1 ? 'The project' : `The ${have}`} on this device can be opened without it.` : 'Connect to see your projects here.', 'Connect', connectDrive]
+    : phase === 'error' ? ['Couldn’t reach Google Drive', `${more}${n ? ' Projects already on this device still open.' : ''}`, 'Try again', () => syncNow()]
+    : [n ? have : 'No projects yet', 'Set up Google Drive below to share projects between your devices.', 'Open projects', openLibrary];
+  $('#startHead').textContent = head;
+  $('#startMore').textContent = text;
+  $('#startSpin').classList.toggle('hidden', phase !== 'busy');
+  $('#startBtn').classList.toggle('hidden', !button);
+  $('#startBtn').textContent = button || '';
+  $('#startBtn').onclick = () => go();
+  $('#startBar').classList.toggle('hidden', phase !== 'busy' || !part);
+  $('#startBar i').style.width = `${Math.round(part * 100)}%`;
+}
+
+// Download a file, saying how far it is over the waveform and beside Sync.
+async function fetchAudio(id, name, stale = () => false) {
+  const mb = (n) => (n / 1048576).toFixed(1);
+  let last = 0;
+  updateSyncStatus(`Downloading “${name}”…`, true);
+  const blob = await drive.downloadFile(id, (got, total) => {
+    if (stale() || (performance.now() - last < 150 && got !== total)) return;
+    last = performance.now();
+    showWaveLoading(`Downloading “${name}”… ${total ? `${mb(got)} of ${mb(total)}` : mb(got)} MB`);
+  });
+  updateSyncStatus('Connected');
+  return blob;
 }
 function updateSyncUi() {
   const connected = drive.isConnected();
@@ -2449,11 +2618,13 @@ function updateSyncUi() {
   $('#disconnectDrive')?.classList.toggle('hidden', !connected);
   $('#syncSetup')?.classList.toggle('hidden', connected || !!drive.getClientId());
   updateSyncStatus(connected ? 'Connected' : 'Not connected');
+  if (!connected && start.phase !== 'error') start = { phase: 'off' };
+  showStart();
 }
 
 async function connectDrive() {
   if (!drive.getClientId()) { toast('Paste your Google Client ID first'); return; }
-  updateSyncStatus('Signing in…');
+  updateSyncStatus('Signing in…', true);
   try {
     await drive.connect({ interactive: true });
     updateSyncUi();
@@ -2491,6 +2662,8 @@ const ICON_BIN = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 7h14M1
 async function renderSongList() {
   const list = $('#songlist');
   const all = await db.getSongs();
+  songCount = all.length;
+  showStart();
   const count = $('#libCount');
   if (count) count.textContent = all.length ? `(${all.length})` : '';
   const squash = (t) => plain(t).replace(/ /g, ''), q = squash(state.librarySearch);
@@ -2501,7 +2674,7 @@ async function renderSongList() {
   syncFolderNote();
   if (!songs.length) {
     list.append(el('<div class="muted" style="font-size:14px;padding:12px 8px"></div>'));
-    list.firstChild.textContent = all.length ? `No project has “${state.librarySearch.trim()}” in its name.` : 'No projects yet.';
+    list.firstChild.textContent = all.length ? `No project has “${state.librarySearch.trim()}” in its name.` : start.phase === 'busy' ? 'Getting your projects from Google Drive…' : 'No projects yet.';
     return;
   }
   songs.forEach((s, i) => {
@@ -2539,7 +2712,7 @@ async function deleteProject(s) {
   if (!confirm(`Delete “${s.name}”?\n\n${what}`)) return;
   try {
     if (s.folderId) await drive.trash(s.folderId);
-    else for (const id of [s.driveFileId, ...(s.tracks || []).map((t) => t.driveFileId), s.settings?.score?.driveFileId]) if (id) await drive.trash(id);
+    else for (const id of [s.driveFileId, ...(s.tracks || []).map((t) => t.driveFileId), s.settings?.score?.driveFileId, ...sheets.sheetsOf(s).map((x) => x.driveFileId)]) if (id) await drive.trash(id);
   } catch (e) {
     console.error('Delete failed:', e);
     toast(/^Drive 403/.test(e.message) ? 'Slowdowner may not delete this one: it was put there by hand. Delete it in Google Drive.' : `Not deleted: ${e.message}`);
@@ -2712,8 +2885,8 @@ function wireShell() {
   $('#disconnectDrive').onclick = () => { drive.disconnect(); updateSyncUi(); toast('Disconnected'); };
   updateSyncUi();
   if (drive.isConnected()) {
-    // Remembered token still valid — sync silently, no popup.
-    syncNow({ quiet: true });
+    // Remembered token still valid — sync, no popup.
+    syncNow();
   }
   // If the token has expired, we do NOT auto-prompt (that would pop a window on
   // every load); the Connect button is shown for a one-click reconnect.
@@ -2722,7 +2895,7 @@ function wireShell() {
   // device show up without tapping "Sync now" (throttled to avoid churn).
   const maybeAutoSync = () => {
     if (document.visibilityState === 'visible' && drive.isConnected() && Date.now() - lastSyncAt > 8000) {
-      syncNow({ quiet: true });
+      syncNow();
     }
   };
   document.addEventListener('visibilitychange', maybeAutoSync);
@@ -2784,6 +2957,8 @@ function wireShell() {
   scoreFile.addEventListener('change', () => { if (scoreFile.files[0]) attachScore(scoreFile.files[0]); scoreFile.value = ''; });
   $('#scoreRemove').onclick = () => removeScore();
   $('#scoreBook').onclick = () => openBook();
+  $('#transcribeStem').onchange = () => syncTranscribe();
+  $('#transcribeGo').onclick = () => openTranscriber();
   $('#bookClose').onclick = $('#bookBackdrop').onclick = () => closeBook();
   $('#bookSearch').oninput = () => renderBook();
   $('#folderNoteBtn').onclick = () => openFolders();
@@ -2797,7 +2972,7 @@ function wireShell() {
     localStorage.setItem('scoreDegrees', showDegrees ? '1' : '0');
     applyDegrees();
   };
-  document.querySelectorAll('[data-bpl]').forEach((b) => (b.onclick = () => setScoreLayout('scoreBarsPerLine', b.dataset.bpl)));
+  document.querySelectorAll('[data-bpl]').forEach((b) => (b.onclick = () => setScoreLayout(barsKey(), b.dataset.bpl)));
   document.querySelectorAll('[data-ssize]').forEach((b) => (b.onclick = () => setScoreLayout('scoreSize', b.dataset.ssize)));
   $('#scoreSet').onclick = () => scoreSetBar();
   $('#scoreUnpin').onclick = () => scoreUnpin();
@@ -2850,6 +3025,7 @@ function wireShell() {
     if (state.markersExpanded && e.key === 'Escape') { toggleMarkersPanel(false); return; }
     if (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT') return;
     if (e.code === 'Space') { e.preventDefault(); togglePlay(); }
+    else if (loadingSong) return;
     else if (e.code === 'ArrowLeft') nudge(e.shiftKey ? -1 : -5);
     else if (e.code === 'ArrowRight') nudge(e.shiftKey ? 1 : 5);
     else if (e.key.toLowerCase() === 'l') toggleLoop();
@@ -2917,6 +3093,7 @@ if (import.meta.env.DEV) {
     buildManifest,
     applyManifest,
     db,
+    grid: { parseScore, readGrid, drawGrid },
     async loadDemo() {
       return this.loadUrl('/demo.wav', 'Demo tone.wav');
     },

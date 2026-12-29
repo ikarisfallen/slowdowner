@@ -122,7 +122,7 @@ function parseHarmony(h) {
 
 // The chord symbols of a part, in written order: [{ m, q, chord }] (q =
 // quarter notes into written bar m).
-function readChords(part) {
+export function readChords(part) {
   let divisions = 1;
   const out = [];
   part.querySelectorAll(':scope > measure').forEach((meas, m) => {
@@ -197,6 +197,26 @@ export function withoutDegreeText(text) {
     if (DEGREE_TEXT.test(w.textContent.trim()) && dir.querySelectorAll('direction-type > *').length === 1) { dir.remove(); n++; }
   }
   return n ? new XMLSerializer().serializeToString(doc) : text;
+}
+
+// The transcriber's "Chorus 2" and a section letter at the same bar would be
+// drawn on top of each other: one mark for both, "Chorus 2 · A". (Its "Swing" would
+// be drawn twice, over the first chord; it's there for notation programs.)
+export function joinChorusMarks(text) {
+  if (!/>Chorus \d+</.test(text)) return text;
+  const doc = new DOMParser().parseFromString(text, 'application/xml');
+  for (const w of doc.querySelectorAll('direction > direction-type > words')) {
+    const name = w.textContent.trim(), dir = w.closest('direction');
+    if (name === 'Swing') w.remove();
+    if (!/^Chorus \d+$/.test(name)) continue;
+    const at = (d) => d.querySelector('offset')?.textContent.trim() || '0';
+    const letter = [...w.closest('measure').querySelectorAll('rehearsal')].find((r) => at(r.closest('direction')) === at(dir));
+    if (letter) { letter.textContent = `${name} · ${letter.textContent.trim()}`; dir.remove(); continue; }
+    const mark = doc.createElement('rehearsal');
+    mark.textContent = name;
+    w.replaceWith(mark);
+  }
+  return new XMLSerializer().serializeToString(doc);
 }
 
 // ---- the empty form ------------------------------------------------------------

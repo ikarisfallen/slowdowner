@@ -15,15 +15,20 @@
 // "chunk", much cheaper than a line at a time), and each line is cut out of
 // that drawing. A crowded bar (say the first, with its time signature and
 // tempo) can get a line of its own.
+// A sheet of nothing but chords is drawn as a grid of even bars instead (chordgrid.js).
 //
 // Positions inside a written bar are quarter notes from its start; the cursor
 // is placed between the notes' drawn positions (so it lands on each note when
 // it sounds, whatever the spacing).
 
+import { readGrid, drawGrid } from './chordgrid.js';
+
 const GRADES_H = 15; // room for the row of grades (timing)
+const MARK_LIFT = 26; // how far up section letters go, clear of the chord symbols
 const LINES_PER_CHUNK = 8;
 const KEEP_CHUNKS = 6;
 const SHOWN_LINES = 2.5;
+const SHOWN_GRID_LINES = 3.5; // (lines of a chord grid are lower)
 const GLIDE_MS = 160; // how quickly the scrolling catches up (smoothing)
 const MANUAL_HOLD_MS = 3000; // after scrolling by hand, how long before following the cursor again
 
@@ -109,8 +114,20 @@ export class ScoreView {
 
   // Load the score. lenQ: each written bar's length in quarter notes.
   // Resolves false when cleared (or loaded again) before it finished.
-  async load(xmlText, lenQ) {
+  // grid: it has only chords.
+  async load(xmlText, lenQ, { grid = false } = {}) {
     const token = ++this._token;
+    this.grid = null;
+    if (grid) {
+      this.work.innerHTML = '';
+      this.grid = readGrid(xmlText);
+      this.osmd = {}; // (nothing for it to do)
+      this.lenQ = lenQ;
+      this.count = this.grid.length;
+      this.implicit = lenQ.length > 1 && lenQ[0] < lenQ[1];
+      this._relayout(0);
+      return true;
+    }
     const { OpenSheetMusicDisplay } = await loadLib();
     if (token !== this._token) return false;
     this.work.innerHTML = '';
@@ -128,11 +145,13 @@ export class ScoreView {
     });
     osmd.setLogLevel('error');
     const R = osmd.EngravingRules;
-    R.RehearsalMarkYOffset = 14; // (section letters clear of the chord symbols)
-    R.PageTopMargin = 1;
+    R.RehearsalMarkYOffset = MARK_LIFT;
+    R.MinSkyBottomDistBetweenSystems = 5; // (room for them between the lines)
+    R.PageTopMargin = 4; // (cut off again: see y0)
     R.PageBottomMargin = 1;
     R.PageLeftMargin = 1;
     R.PageRightMargin = 1;
+    R.MetronomeMarksDrawn = this.tempoMark !== false; // (a transcription's would sit on its "Swing")
     this.osmd = osmd;
     await osmd.load(xmlText);
     if (token !== this._token || osmd !== this.osmd) return false;
@@ -181,6 +200,12 @@ export class ScoreView {
     const osmd = this.osmd, R = osmd.EngravingRules;
     const [a, b] = this._chunkRange(c);
     this._w = this.inner.clientWidth;
+    if (this.grid) {
+      if (!this._w) return { c, svg: null, lines: [] };
+      const { svg, lines } = drawGrid(this.grid, this.lenQ, { a, b, per: this.layout.barsPerLine, width: this._w, zoom: this.layout.zoom, c, first: this.implicit ? 1 : 0 });
+      this._finish(lines, SHOWN_GRID_LINES);
+      return { c, svg, lines };
+    }
     this.work.style.width = `${this._w}px`;
     osmd.zoom = this.layout.zoom;
     R.RenderXMeasuresPerLineAkaSystem = this.layout.barsPerLine;
@@ -203,7 +228,11 @@ export class ScoreView {
     const systems = GS.MusicPages[0]?.MusicSystems || [];
     const lines = systems.map((sys, k) => {
       const ps = sys.PositionAndShape, sy = ps.AbsolutePosition.y;
-      const y0 = oy + (sy + ps.BorderMarginTop) * unit - 2;
+      let y0 = oy + (sy + ps.BorderMarginTop) * unit - 2;
+      // (a section letter's box isn't in the measured height)
+      for (const col of sys.GraphicalMeasures) for (const g of col || []) {
+        if (g?.parentSourceMeasure?.rehearsalExpression && g.stave) y0 = Math.min(y0, oy + (g.stave.getYForTopText(3) - MARK_LIFT) * osmd.zoom - 3);
+      }
       const bottom = oy + (sy + ps.BorderMarginBottom) * unit;
       const line = { c, k, key: `${c}:${k}`, y0, h: bottom - y0 + 2, geo: new Map(), a: Infinity, b: -Infinity, lenQ: 0 };
       // the staves (top line of the first to bottom line of the last): what
@@ -232,13 +261,16 @@ export class ScoreView {
       return line;
     }).filter((l) => l.geo.size);
     if (this._degInfo) this._degrees(lines, systems, index, ox, unit);
+    this._finish(lines, SHOWN_LINES);
+    return { c, svg: svg.cloneNode(true), lines };
+  }
+  _finish(lines, shown) {
     for (const l of lines) l.H = Math.ceil(l.h + this._below(l) + 4); // (its own height, with what's under it)
     // the window: two and a half typical lines (set once per layout, from the first lines drawn)
     if (!this._viewH && lines.length) {
       const hs = lines.map((l) => l.H).sort((x, y) => x - y);
-      this._viewH = Math.round(SHOWN_LINES * hs[Math.floor(hs.length / 2)]);
+      this._viewH = Math.round(shown * hs[Math.floor(hs.length / 2)]);
     }
-    return { c, svg: svg.cloneNode(true), lines };
   }
 
   // Bar m's left / right edges and where its notes sit, in px.

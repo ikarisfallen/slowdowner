@@ -34,7 +34,12 @@ Slowdowner or Music Speed Changer.
 - **Sheet music from the songbook**: *Songbook…* next to Sheet music lists the tunes in the shared
   `Songbook` folder of your Drive (filled by `cellobass-tools-utils/songbook`), each with its own files:
   chords, head, basslines, solos. The project refers to the one you pick: change it in the songbook
-  (in MuseScore, say) and the project shows the change.
+  (in MuseScore, say) and the project shows the change. A sheet with only chords is drawn as a grid of
+  even bars, up to 16 to a line, with its own bars-per-line setting.
+- **Notes written from the sound** (on a computer): *Transcribe* next to the sheet music takes one stem
+  (the bass, or another that plays one note at a time), writes down its notes with the project's chords
+  and sync points, and lets you correct them. *Save to project* keeps them beside the chords; the
+  buttons over the music switch between the two, on the phone too.
 
 ## Sound engine
 
@@ -90,6 +95,9 @@ Slowdowner/
   moves the files (nothing is copied or deleted), after saving the old settings file under another name. Files Slowdowner
   didn't upload itself need Google's leave to be moved; it is asked for that once and not kept.
 - Versions before projects only see loose files: open the new version on every device before making folders.
+- Transcriptions are files of their own in the folder, `<project> (Bass).musicxml`, one per stem
+  (`settings.sheets`; see `src/sheets.js`). project.json also holds the edits made by hand, so they can be
+  taken up again on any computer. Two devices' transcriptions are merged one by one, never overwritten whole.
 - Deleting a project puts its folder in Drive's bin (30 days).
 
 ## Cloud sync (Google Drive)
@@ -115,6 +123,11 @@ Scopes are `drive.readonly` (to see files you put there yourself, and the songbo
   upload/download, project.json and the manifest.
 - `src/projects.js` — what a project is: brings the device in line with the folders, reads and
   writes each project.json (last writer wins, by `updatedAt`), and makes folders for loose songs.
+- `src/sheets.js` — a project's chords and transcriptions, and which is on show.
+- `src/chordgrid.js` — draws a sheet that has only chords.
+- `transcribe.html`, `src/transcribe/` — the transcriber, a page of its own. `main.js` ties it to the
+  project; the rest came from the Bassline Transcriber (plain scripts on `window.BT`). Opened without a
+  project it takes files, as it always did.
 - `src/db.js` — IndexedDB: songs (with the original audio blob), saved loops,
   per-song settings.
 - `src/waveform.js` — canvas waveform, playhead, loop region, tap/drag input.

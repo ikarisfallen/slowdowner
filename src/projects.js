@@ -4,7 +4,7 @@
 //   - its audio: one file for the whole song, or its stems
 //   - project.json: markers, loops, settings (speed, volumes, EQ, pinned) and
 //     which sheet music it uses
-//   - its own sheet music, if it has any. Sheet music can also be a tune in the
+//   - its own sheet music, if it has any (transcriptions: see sheets.js). Sheet music can also be a tune in the
 //     songbook (settings.score.bookId): then the file stays in the songbook.
 // The folder is the truth: rename it, add a stem or drop in a new folder in
 // Drive, and the app follows.
@@ -21,6 +21,7 @@
 //   jsonNo     the app may not write there: settings go to the manifest
 import * as db from './db.js';
 import * as drive from './drive.js';
+import { sheetsOf, merge, keepFiles } from './sheets.js';
 
 // lalal.ai names its stems "<song>_<stem>_split_by_lalalai.mp3" (e.g. _bass /
 // _no_bass), and so does our own splitter. Loose files sharing a base name are
@@ -100,12 +101,22 @@ async function dataOf(s) {
 const scoreFile = (sc) => sc?.driveFileId || sc?.bookId || null;
 // Take in what another device saved, if it is newer. (Names and tracks come from
 // the files themselves.)
-async function applyData(local, e) {
-  if ((e.updatedAt || 0) <= (local.updatedAt || 0)) return;
+// The transcriptions are brought together one by one, whichever side is newer.
+async function applyData(old, e) {
+  const local = await db.getSong(old.id); // (as it is now: a marker may have been placed while Drive was being read)
+  if (!local) return;
+  const mine = local.settings?.sheets, all = merge(mine, e.settings?.sheets), said = (l) => JSON.stringify(merge(l, []).map((s) => [s.id, s.at]).sort());
+  const files = { sheetFiles: keepFiles(local.sheetFiles, mine, all) };
+  if ((e.updatedAt || 0) <= (local.updatedAt || 0)) {
+    if (said(all) !== said(mine)) await db.patchSong(local.id, { settings: { ...local.settings, sheets: all }, ...files });
+    return;
+  }
   const same = !!scoreFile(e.settings?.score) && scoreFile(e.settings?.score) === scoreFile(local.settings?.score);
   await db.patchSong(local.id, {
-    duration: e.duration || local.duration, updatedAt: e.updatedAt,
-    settings: e.settings || local.settings || {}, markers: e.markers || [],
+    duration: e.duration || local.duration,
+    updatedAt: said(all) !== said(e.settings?.sheets) ? Date.now() : e.updatedAt, // (this device has more: to be saved again)
+    settings: { ...(e.settings || local.settings || {}), ...(all.length ? { sheets: all } : {}) }, markers: e.markers || [],
+    ...files,
     ...(same ? {} : { scoreBlob: null, scoreAt: null }), // replaced elsewhere: fetch the new one
   });
   await db.replaceLoops(local.id, e.loops || []);
@@ -136,20 +147,24 @@ export async function applyEntries(entries) {
 
 // ---- reading Drive ----
 // Bring this device in line with what is in the Slowdowner folder. `openId`: the
-// song being played, never taken away. → the listing (see drive.listLibrary)
-export async function readDrive(openId) {
+// song being played, never taken away. onStep(how many read, of how many, name).
+// → the listing (see drive.listLibrary)
+export async function readDrive(openId, onStep = () => {}) {
   const lib = await drive.listLibrary();
   let songs = await db.getSongs();
   const seen = new Set();
 
   // projects
+  let step = 0;
   for (const p of lib.projects) {
+    onStep(++step, lib.projects.length, p.name);
     // (a move that was cut short: files of this project still lying outside)
     const mine = songs.find((s) => s.folderId === p.id);
     const files = p.audio.concat(mine ? lib.loose.audio.filter((f) => idsOf(mine).includes(f.id)) : []);
     if (!files.length) { if (mine) seen.add(mine.id); continue; }
     const audio = pickAudio(files);
     let song = mine || songs.find((s) => !s.folderId && idsOf(s).some((id) => files.some((f) => f.id === id)));
+    if (song) song = await db.getSong(song.id) || song; // (as it is now)
     if (!song) { song = newSong(p.name, { folderId: p.id }); songs.push(song); fitAudio(song, audio); await db.putSongRaw(song); }
     else {
       const was = song.name;
@@ -165,10 +180,17 @@ export async function readDrive(openId) {
       if (e) await applyData(song, e);
       await db.patchSong(song.id, { jsonId: p.json.id, jsonAt: p.json.modifiedTime, jsonUpdated: e?.updatedAt || 0, jsonNo: false });
     } else if (!p.json && song.jsonId) await db.patchSong(song.id, { jsonId: null, jsonAt: null, jsonUpdated: 0 });
+    // (a version from before transcriptions may have taken one for the chords)
+    let now = await db.getSong(song.id);
+    const wrong = now.settings?.score?.driveFileId;
+    if (wrong && sheetsOf(now).some((s) => s.driveFileId === wrong)) {
+      await db.patchSong(song.id, { settings: { ...now.settings, score: null }, scoreBlob: null, scoreAt: null, updatedAt: Date.now() });
+      now = await db.getSong(song.id);
+    }
     // sheet music put in the folder by hand
-    const now = await db.getSong(song.id);
-    if (now.settings?.score === undefined && p.scores.length === 1) {
-      const f = p.scores[0];
+    const scores = p.scores.filter((f) => !sheetsOf(now).some((s) => s.driveFileId === f.id));
+    if (now.settings?.score === undefined && scores.length === 1) {
+      const f = scores[0];
       await db.patchSong(song.id, { settings: { ...now.settings, score: { name: bare(f.name), ext: /\.mxl$/i.test(f.name) ? 'mxl' : 'musicxml', driveFileId: f.id, sync: [] } }, scoreBlob: null });
     }
   }
@@ -189,8 +211,9 @@ export async function readDrive(openId) {
     const has = (s) => idsOf(s).some((id) => files.some((f) => f.id === id));
     const loose = songs.filter((s) => !s.folderId);
     let song = (many && (loose.find((s) => s.tracks && s.driveBase === base) || loose.find((s) => s.tracks && s.name === base))) || loose.find(has);
+    if (song) song = await db.getSong(song.id) || song;
     // (stems an older version took for songs of their own)
-    if (many) for (const dup of loose.filter((s) => s !== song && has(s) && s.id !== openId)) await db.deleteSong(dup.id);
+    if (many) for (const dup of loose.filter((s) => s.id !== song?.id && has(s) && s.id !== openId)) await db.deleteSong(dup.id);
     if (!song) { song = newSong(name, { driveBase: many ? base : null }); fitAudio(song, audio); await db.putSongRaw(song); }
     else {
       const was = [song.name, song.driveBase].join();
@@ -224,6 +247,64 @@ export async function folderFor(song) {
   return id;
 }
 
+// Upload songs added locally that aren't in Drive yet (single-track blobs and
+// multi-track stems) and sheet music saved here. `onSheet(songId, sheetId,
+// driveFileId)`: a sheet got its file. `onFile(name)`: that one is going up. Out of space throws; any other trouble
+// leaves that file for the next time.
+export async function uploadPending(onSheet = () => {}, onFile = () => {}) {
+  const attempt = async (what, fn) => {
+    onFile(what);
+    try { await fn(); } catch (e) {
+      console.error('Upload failed for', what, e);
+      if (drive.isQuotaError(e)) throw e;
+    }
+  };
+  for (const s of await db.getSongs()) {
+    const sc = s.settings?.score, sheet = !!sc && !sc.driveFileId && !sc.bookId && !!s.scoreBlob;
+    const notes = sheetsOf(s).filter((x) => s.sheetFiles?.[x.id]?.dirty);
+    const waiting = s.tracks?.length ? s.tracks.some((t) => !t.driveFileId && t.blob) : !s.driveFileId && s.blob;
+    if (!waiting && !sheet && !notes.length) continue;
+    const folder = await folderFor(s);
+    if (s.tracks && s.tracks.length) {
+      for (const t of s.tracks) {
+        if (t.driveFileId || !t.blob) continue;
+        const fname = t.filename || `${s.name}_${t.stem || t.name}_split_by_lalalai.mp3`;
+        await attempt(fname, async () => db.setTrackDrive(s.id, t.id, await drive.uploadFile(fname, t.blob, t.blob.type || 'audio/mpeg', folder)));
+      }
+    } else if (!s.driveFileId && s.blob) {
+      await attempt(s.name, async () => db.setSongDrive(s.id, await drive.uploadFile(s.name + '.mp3', s.blob, s.blob.type || 'audio/mpeg', folder)));
+    }
+    // sheet music (not an audio file, so the folder scan never mistakes it for a song)
+    if (sheet) {
+      const mxl = sc.ext === 'mxl';
+      await attempt(`the sheet music of ${s.name}`, async () => {
+        const id = await drive.uploadFile(`${s.name} (sheet music).${mxl ? 'mxl' : 'musicxml'}`, s.scoreBlob, mxl ? 'application/vnd.recordare.musicxml' : XML, folder);
+        await db.setScoreDriveId(s.id, id);
+        onSheet(s.id, null, id);
+      });
+    }
+    // transcriptions: over the file they had, or a new one
+    for (const x of notes) {
+      const { blob } = s.sheetFiles[x.id];
+      await attempt(`the notes of ${s.name}`, async () => {
+        let id = x.driveFileId, at = null;
+        if (id) {
+          try { at = await drive.updateFile(id, blob, XML); } catch (e) { if (!/^Drive 40[34]/.test(e.message) || drive.isQuotaError(e)) throw e; id = null; } // (gone, or not the app's own)
+        }
+        if (!id) {
+          id = await drive.uploadFile(`${s.name} (${x.name}).musicxml`, blob, XML, folder);
+          at = await drive.modifiedTime(id);
+          await db.patchScore(s.id, { driveFileId: id }, x.id);
+          onSheet(s.id, x.id, id);
+        }
+        const now = (await db.getSong(s.id))?.sheetFiles?.[x.id];
+        await db.patchSheetFile(s.id, x.id, { at, dirty: !!now && now.saved !== s.sheetFiles[x.id].saved }); // (saved again meanwhile: once more)
+      });
+    }
+  }
+}
+const XML = 'application/vnd.recordare.musicxml+xml';
+
 async function saveProject(s) {
   const data = await dataOf(s);
   try {
@@ -247,7 +328,7 @@ export async function planFolders(lib) {
   const loose = new Map(lib.loose.audio.concat(lib.loose.scores).map((f) => [f.id, f]));
   const taken = new Set(lib.projects.map((p) => p.name)), projects = [];
   for (const song of (await db.getSongs()).sort((a, b) => a.name.localeCompare(b.name))) {
-    const files = idsOf(song).concat(song.settings?.score?.driveFileId || []).filter((id) => loose.has(id)).map((id) => loose.get(id));
+    const files = idsOf(song).concat(song.settings?.score?.driveFileId || [], sheetsOf(song).map((s) => s.driveFileId).filter(Boolean)).filter((id) => loose.has(id)).map((id) => loose.get(id));
     if (!files.length) continue;
     files.forEach((f) => loose.delete(f.id));
     let name = song.name;
