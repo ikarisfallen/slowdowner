@@ -128,6 +128,7 @@ export class ScoreView {
     });
     osmd.setLogLevel('error');
     const R = osmd.EngravingRules;
+    R.RehearsalMarkYOffset = 14; // (section letters clear of the chord symbols)
     R.PageTopMargin = 1;
     R.PageBottomMargin = 1;
     R.PageLeftMargin = 1;

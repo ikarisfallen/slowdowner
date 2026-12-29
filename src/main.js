@@ -245,6 +245,19 @@ function render() {
     <div class="songlist" id="songlist"></div>
   </aside>
 
+  <div class="drawer-backdrop" id="bookBackdrop"></div>
+  <div class="popup hidden" id="bookPanel" role="dialog" aria-label="Songbook">
+    <div class="drawer-head">
+      <h2>Songbook</h2>
+      <span style="flex:1"></span>
+      <button class="iconbtn" id="bookClose" title="Close (Esc)" aria-label="Close songbook">✕</button>
+    </div>
+    <input id="bookSearch" type="search" class="libsearch hidden" placeholder="Search tunes…" autocomplete="off" aria-label="Search tunes" />
+    <div class="bookmsg muted hidden" id="bookMsg" role="status"></div>
+    <button class="btn primary hidden" id="bookConnect">Connect Google Drive</button>
+    <div class="booklist" id="bookList"></div>
+  </div>
+
   <div class="drawer-backdrop" id="markersBackdrop"></div>
   <div class="popup hidden" id="markersPanel" role="dialog" aria-label="Markers">
     <div class="drawer-head">
@@ -368,6 +381,7 @@ function render() {
       <span class="muted scorectl-label">Sheet music</span>
       <span class="scorename" id="scoreName"></span>
       <span style="flex:1"></span>
+      <button class="btn" id="scoreBook" title="Pick a tune from the songbook in your Google Drive" aria-haspopup="dialog">Songbook…</button>
       <label class="btn scoreadd" id="scoreAddBtn" title="Add a MusicXML file (.mxl or .musicxml, e.g. exported from MuseScore)"><span id="scoreAddLabel">Add…</span><input type="file" id="scoreFile" hidden /></label>
       <button class="btn ghost hidden" id="scoreRemove">Remove</button>
     </div>
@@ -2052,6 +2066,93 @@ async function attachScore(file) {
   if (state.score && !cfg.sync.length) toggleScoreSync(true);
 }
 
+// ---------- songbook: sheet music picked from the shared folder in Drive ----------
+// The song gets its own copy, like an added file, so nothing done here (Remove,
+// Replace) touches the songbook.
+let book = null; // the tunes, once listed
+let bookOpen = false;
+let bookBusy = false;
+function bookMsg(text, connect = false) {
+  $('#bookMsg').textContent = text;
+  $('#bookMsg').classList.toggle('hidden', !text);
+  $('#bookConnect').classList.toggle('hidden', !connect);
+}
+function closeBook() {
+  bookOpen = false;
+  $('#bookPanel').classList.add('hidden');
+  $('#bookBackdrop').classList.remove('open');
+  $('#scoreBook').focus({ preventScroll: true });
+}
+async function openBook() {
+  if (!state.song) return;
+  bookOpen = true;
+  $('#bookPanel').classList.remove('hidden');
+  $('#bookBackdrop').classList.add('open');
+  $('#bookClose').focus({ preventScroll: true });
+  $('#bookSearch').value = '';
+  book = null;
+  renderBook();
+  if (!drive.isConnected()) {
+    bookMsg(drive.getClientId() ? 'The songbook is in your Google Drive.' : 'The songbook is in your Google Drive: set up Sync at the bottom of the page first.', !!drive.getClientId());
+    return;
+  }
+  bookMsg('Looking in your Drive…');
+  try {
+    const tunes = await drive.listSongbook();
+    book = tunes;
+    bookMsg(!tunes ? 'No songbook found in this Google account.' : tunes.length ? '' : 'The songbook is empty.');
+    renderBook();
+  } catch (e) {
+    console.error('Songbook failed:', e);
+    bookMsg(`Couldn’t read the songbook: ${e.message}`, !drive.isConnected());
+  }
+}
+const plain = (s) => s.normalize('NFD').replace(/[\u0300-\u036f'’]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+function renderBook() {
+  const list = $('#bookList'), q = plain($('#bookSearch').value), song = ` ${plain(state.song?.name || '')} `;
+  $('#bookSearch').classList.toggle('hidden', !book?.length);
+  const rows = (book || []).filter((t) => plain(t.title).includes(q));
+  const fits = (t) => song.includes(` ${plain(t.title)} `); // the tune this recording is named after comes first
+  rows.sort((a, b) => fits(b) - fits(a));
+  list.replaceChildren(...rows.map((t) => {
+    const row = document.createElement('div'), title = document.createElement('div'), parts = document.createElement('div');
+    row.className = 'booktune';
+    parts.className = 'bookparts';
+    title.textContent = t.title;
+    parts.append(...t.files.map((f) => {
+      const b = document.createElement('button');
+      b.className = 'btn';
+      b.textContent = f.part;
+      b.setAttribute('aria-label', `${t.title}: ${f.part}`);
+      if (f.fingering) b.title = 'With fingering';
+      b.onclick = () => pickTune(`${t.title} - ${f.part}`, f.id);
+      return b;
+    }));
+    row.append(title, parts);
+    return row;
+  }));
+  if (book?.length && !rows.length) bookMsg('No tunes match.');
+  else if (book?.length) bookMsg('');
+}
+async function pickTune(name, id) {
+  if (bookBusy) return;
+  const song = state.song;
+  if (song?.settings?.score && !confirm(`Replace this song’s sheet music with “${name}”? Its sync points are kept.`)) return;
+  bookBusy = true;
+  bookMsg(`Getting ${name}…`);
+  try {
+    const blob = await drive.downloadFile(id);
+    if (state.song !== song) return;
+    if (bookOpen) closeBook();
+    await attachScore(new File([blob], `${name}.musicxml`)); // (its first bytes tell an .mxl)
+  } catch (e) {
+    console.error('Songbook failed:', e);
+    bookMsg(`Couldn’t get ${name}: ${e.message}`, !drive.isConnected());
+  } finally {
+    bookBusy = false;
+  }
+}
+
 async function removeScore() {
   const song = state.song;
   const cfg = song?.settings?.score;
@@ -2714,6 +2815,10 @@ function wireShell() {
   const scoreFile = $('#scoreFile');
   scoreFile.addEventListener('change', () => { if (scoreFile.files[0]) attachScore(scoreFile.files[0]); scoreFile.value = ''; });
   $('#scoreRemove').onclick = () => removeScore();
+  $('#scoreBook').onclick = () => openBook();
+  $('#bookClose').onclick = $('#bookBackdrop').onclick = () => closeBook();
+  $('#bookSearch').oninput = () => renderBook();
+  $('#bookConnect').onclick = async () => { await connectDrive(); if (bookOpen && drive.isConnected()) openBook(); };
   $('#scoreSyncBtn').onclick = () => toggleScoreSync();
   $('#scoreForm').onchange = (e) => setScoreForm(e.target.checked);
   $('#scoreDeg').onchange = (e) => {
@@ -2769,6 +2874,7 @@ function wireShell() {
 
   window.addEventListener('keydown', (e) => {
     if (state.libraryOpen) { if (e.key === 'Escape') closeLibrary(); return; } // no player shortcuts behind the drawer
+    if (bookOpen) { if (e.key === 'Escape') closeBook(); return; } // no player shortcuts behind the songbook
     if (state.markersExpanded && e.key === 'Escape') { toggleMarkersPanel(false); return; }
     if (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT') return;
     if (e.code === 'Space') { e.preventDefault(); togglePlay(); }

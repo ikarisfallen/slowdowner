@@ -274,6 +274,10 @@ kbd { background: var(--panel-2); border: 1px solid var(--line); border-bottom-w
 /* A panel on top of the page (the markers) */
 .popup { position: fixed; z-index: 41; left: 50%; top: 50%; transform: translate(-50%, -50%); width: min(460px, calc(100vw - 28px)); max-height: 80vh; max-height: 80dvh;
   display: flex; flex-direction: column; padding: 12px 14px 14px; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: 0 16px 50px rgba(0, 0, 0, 0.5); }
+.booklist { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; margin-top: 10px; }
+.booktune { flex: none; padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px; }
+.bookparts { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.bookmsg { font-size: 14px; margin: 10px 0; }
 .popup .savedloops { flex: 1; min-height: 0; overflow-y: auto; margin-top: 0; }
 @media (prefers-reduced-motion: reduce) { .drawer, .drawer-backdrop { transition: none; } }
 
@@ -360,6 +364,8 @@ kbd { background: var(--panel-2); border: 1px solid var(--line); border-bottom-w
 .scorectl { display: flex; align-items: center; gap: 8px; margin-top: 10px; }
 .scorectl-label { font-size: 13px; white-space: nowrap; }
 .scorename { font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+/* phones: the name beside the label, the buttons on a line below */
+@media (max-width: 600px) { .scorectl { flex-wrap: wrap; } .scorename:not(:empty) { flex: 1 1 calc(100% - 90px); } }
 .scoreadd { cursor: pointer; }
 .score-loop { position: absolute; background: var(--loop); border-bottom: 3px solid var(--loop-line); border-radius: 4px; }
 /* chord degrees: a row of labels under the music */

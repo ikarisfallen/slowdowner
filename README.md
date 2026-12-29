@@ -30,6 +30,9 @@ Slowdowner or Music Speed Changer.
   note also gets a mark under the music: on time, ms late (+) or early (−) against the
   bass stem, `?` couldn't tell, `✕` not heard. Runs on the device (`src/gradeui.js`,
   `src/grade/`, `src/engines/stretch-buffer.js`).
+- **Sheet music from the songbook**: *Songbook…* next to Sheet music lists the tunes in the shared
+  `Songbook` folder of your Drive (filled by `cellobass-tools-utils/songbook`), each with its own files:
+  chords, head, basslines, solos. The song gets its own copy of the one you pick.
 
 ## Sound engine
 
