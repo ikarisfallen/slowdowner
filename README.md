@@ -122,7 +122,9 @@ Scopes are `drive.readonly` (to see files you put there yourself, and the songbo
 - `src/drive.js` — Google Drive layer (GIS token auth + Drive REST): folders,
   upload/download, project.json and the manifest.
 - `src/projects.js` — what a project is: brings the device in line with the folders, reads and
-  writes each project.json (last writer wins, by `updatedAt`), and makes folders for loose songs.
+  writes each project.json, and makes folders for loose songs.
+- `src/together.js` — one project changed on two devices: markers, loops and settings are brought
+  together part by part, against what both had before. Only the same setting changed on both: the later one.
 - `src/sheets.js` — a project's chords and transcriptions, and which is on show.
 - `src/chordgrid.js` — draws a sheet that has only chords.
 - `transcribe.html`, `src/transcribe/` — the transcriber, a page of its own. `main.js` ties it to the

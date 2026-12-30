@@ -1,4 +1,9 @@
+import { mergeMarkers } from './together.js';
 import { patched } from './sheets.js';
+
+// The time of an edit: always after the last one known, also when that came from
+// a device whose clock is ahead (else it would never be saved).
+const later = (song) => Math.max(Date.now(), (song.updatedAt || 0) + 1);
 
 // Minimal IndexedDB layer. Songs store the original audio blob so everything
 // works offline; loops and per-song settings are keyed by song id.
@@ -78,7 +83,7 @@ export function setTrackDrive(songId, trackId, fileId) {
     const t = song.tracks.find((t) => t.id === trackId);
     if (!t) return;
     t.driveFileId = fileId;
-    song.updatedAt = Date.now();
+    song.updatedAt = later(song);
     s.put(song);
   });
 }
@@ -115,7 +120,7 @@ export function setScoreDriveId(songId, fileId) {
     const song = await reqP(s.get(songId));
     if (!song?.settings?.score) return;
     song.settings = { ...song.settings, score: { ...song.settings.score, driveFileId: fileId } };
-    song.updatedAt = Date.now();
+    song.updatedAt = later(song);
     s.put(song);
   });
 }
@@ -128,7 +133,7 @@ export function patchScore(songId, patch, id = null) {
     const song = await reqP(s.get(songId));
     if (!song || (!id && !song.settings?.score)) return;
     song.settings = patched(song.settings, id, patch);
-    song.updatedAt = Date.now();
+    song.updatedAt = later(song);
     s.put(song);
   });
 }
@@ -166,18 +171,20 @@ export function saveSheet(songId, sheet, blob) {
     const next = { driveFileId: null, ...(old?.gone ? {} : old), ...sheet, savedAt: now, at: now };
     song.settings = { ...song.settings, sheet: sheet.id, sheets: old ? list.map((x) => (x === old ? next : x)) : list.concat(next) };
     song.sheetFiles = { ...song.sheetFiles, [sheet.id]: { ...song.sheetFiles?.[sheet.id], blob, dirty: true, saved: now } };
-    song.updatedAt = now;
+    song.updatedAt = later(song);
     s.put(song);
     return song;
   });
 }
 
-export function setMarkers(id, markers) {
+// Markers as they are now. `was`: the list they were changed from; what another
+// device brought in meanwhile then stays.
+export function setMarkers(id, markers, was = null) {
   return tx('songs', 'readwrite', async (s) => {
     const song = await reqP(s.get(id));
     if (!song) return;
-    song.markers = markers;
-    song.updatedAt = Date.now();
+    song.markers = was ? mergeMarkers(was, markers, song.markers) : markers;
+    song.updatedAt = later(song);
     s.put(song);
   });
 }
@@ -201,7 +208,7 @@ export function setSongDrive(id, driveFileId) {
     const song = await reqP(s.get(id));
     if (!song) return;
     song.driveFileId = driveFileId;
-    song.updatedAt = Date.now();
+    song.updatedAt = later(song);
     s.put(song);
   });
 }
@@ -209,11 +216,12 @@ export function setSongDrive(id, driveFileId) {
 // Change fields of the record itself that belong to this device's bookkeeping
 // (which project folder it is, what was last read or saved there): not an edit,
 // so no updatedAt bump.
+// (patch: the fields, or a function that makes them from the record)
 export function patchSong(id, patch) {
   return tx('songs', 'readwrite', async (s) => {
     const song = await reqP(s.get(id));
     if (!song) return;
-    s.put({ ...song, ...patch });
+    s.put({ ...song, ...(typeof patch === 'function' ? patch(song) : patch) });
   });
 }
 
@@ -241,7 +249,7 @@ export function updateSongSettings(id, settings) {
     const song = await reqP(s.get(id));
     if (!song) return;
     song.settings = { ...song.settings, ...settings };
-    song.updatedAt = Date.now();
+    song.updatedAt = later(song);
     s.put(song);
   });
 }
@@ -265,7 +273,7 @@ export function touchSong(id) {
   return tx('songs', 'readwrite', async (s) => {
     const song = await reqP(s.get(id));
     if (!song) return;
-    song.updatedAt = Date.now();
+    song.updatedAt = later(song);
     s.put(song);
   });
 }

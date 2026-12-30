@@ -287,6 +287,7 @@ function render() {
       <h2 id="songTitle">—</h2>
       <button class="libbtn" data-open-library title="Open library">${ICON_LIBRARY}<span>Projects</span></button>
     </div>
+    <div class="offnote hidden" id="offNote"><span>Not connected to Google Drive: changes stay on this device, and those from your other devices don’t show.</span><button class="btn" id="offConnect">Connect</button></div>
     <div class="wavewrap"><canvas class="wave" id="wave"></canvas><div class="waveloading hidden" id="waveLoading"><span class="spin">⟳</span> <span id="waveLoadingText">Loading…</span></div></div>
     <div class="wavetools">
       <span class="wavetools-l scorebar hidden" id="scoreBar">
@@ -716,7 +717,7 @@ function setLoading(on) {
   loadingSong = on;
   const play = $('#playBtn');
   for (const part of $('#player').children) {
-    if (part.classList.contains('playerhead')) continue;
+    if (part.matches('.playerhead, .offnote')) continue;
     if (part.contains(play)) for (const b of play.parentElement.children) { if (b !== play) b.inert = on; }
     else part.inert = on;
   }
@@ -839,6 +840,8 @@ async function openSong(song, { autoplay = false } = {}, stale) {
   state.score = null;
 
   // markers
+  song.markers = (await db.getSong(song.id))?.markers || song.markers; // (a sync may have brought some while it was loading)
+  if (stale()) return;
   state.markers = (song.markers || []).slice().sort((a, b) => a - b);
   state.selectedMarkers.clear();
   state.markerLoopActive = false;
@@ -1530,8 +1533,22 @@ function updateMarkerSelectionUI() {
 }
 function persistMarkers() {
   if (!state.song) return;
+  const was = state.song.markers || [];
   state.song.markers = state.markers;
-  db.setMarkers(state.song.id, state.markers).then(schedulePush);
+  db.setMarkers(state.song.id, state.markers, was).then(schedulePush);
+}
+// The open project's markers were changed on another device: show them.
+async function refreshMarkersFromDb() {
+  const song = state.song, had = state.markers;
+  if (!song || loadingSong) return;
+  const next = ((await db.getSong(song.id))?.markers || []).slice().sort((a, b) => a - b);
+  if (state.song !== song || state.markers !== had || loadingSong || next.join() === had.join()) return; // (changed here meanwhile: next time)
+  const from = had[state.markerWinIdx]; // the loop stays where it is
+  state.markers = song.markers = next;
+  state.markerWinIdx = Math.max(0, next.indexOf(from));
+  renderMarkers();
+  wave.setState({ markers: next });
+  toast('Markers updated from your other device');
 }
 function renderMarkers() {
   const fb = $('#zoomMarkers');
@@ -2466,6 +2483,7 @@ async function syncNow({ quiet = false } = {}) { // → whether it went well
       say(`Reading ${n} of ${of}: ${name}`, n / of);
       if (first && Date.now() - shown > 1000) { shown = Date.now(); renderSongList(); } // (those already here can be opened)
     }); // what the Drive folder holds
+    await refreshMarkersFromDb();
     say('Bringing everything in line…', 1);
     const remote = await drive.readManifest();
     if (remote) await applyManifest(remote); // loops/settings of songs without a project.json
@@ -2498,6 +2516,7 @@ async function syncNow({ quiet = false } = {}) { // → whether it went well
     syncing = false;
     $('#syncNow').disabled = false;
     renderSongList();
+    refreshMarkersFromDb();
   }
 }
 
@@ -2535,7 +2554,7 @@ async function updateQuotaStatus() {
 
 let pushTimer;
 function schedulePush() {
-  if (!drive.isConnected()) return;
+  if (!drive.isConnected()) { updateSyncUi(); return; } // (says so over the project)
   editToastPending = true;
   updateSyncStatus('Saving…'); // status-line feedback
   showSyncToast('Saving…', false); // top-center toast so you notice
@@ -2614,6 +2633,7 @@ async function fetchAudio(id, name, stale = () => false) {
 function updateSyncUi() {
   const connected = drive.isConnected();
   $('#connectDrive')?.classList.toggle('hidden', connected);
+  $('#offNote')?.classList.toggle('hidden', connected || !drive.getClientId());
   $('#syncNow')?.classList.toggle('hidden', !connected);
   $('#disconnectDrive')?.classList.toggle('hidden', !connected);
   $('#syncSetup')?.classList.toggle('hidden', connected || !!drive.getClientId());
@@ -2880,7 +2900,7 @@ function wireShell() {
     updateSyncUi();
     toast(drive.getClientId() ? 'Client ID saved — now Connect' : 'Client ID cleared');
   };
-  $('#connectDrive').onclick = () => connectDrive();
+  $('#connectDrive').onclick = $('#offConnect').onclick = () => connectDrive();
   $('#syncNow').onclick = () => syncNow();
   $('#disconnectDrive').onclick = () => { drive.disconnect(); updateSyncUi(); toast('Disconnected'); };
   updateSyncUi();
@@ -2894,6 +2914,7 @@ function wireShell() {
   // Auto-pull when you return to this tab/device, so edits made on another
   // device show up without tapping "Sync now" (throttled to avoid churn).
   const maybeAutoSync = () => {
+    if (!drive.isConnected()) updateSyncUi(); // (signed out meanwhile)
     if (document.visibilityState === 'visible' && drive.isConnected() && Date.now() - lastSyncAt > 8000) {
       syncNow();
     }

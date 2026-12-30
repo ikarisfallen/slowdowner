@@ -17,11 +17,18 @@
 // Every device keeps its own copy of a project in db.js, with its bookkeeping:
 //   folderId   the project's folder
 //   jsonId     its project.json; jsonAt: that file's time when last read or
-//              written here; jsonUpdated: the updatedAt it held then
+//              written here; jsonUpdated: the updatedAt it held then; jsonBase: what
+//              it held (see together.js)
+//   jsonSeen   the versions (updatedAt) that one was made from; project.json has
+//              them as `seen`. Drive can't refuse a write over a version the writer
+//              has not read, so a device that finds its own missing there knows it
+//              was written over unread (jsonWrote: it wrote last; jsonPrev: the
+//              jsonBase before that), and puts its changes back.
 //   jsonNo     the app may not write there: settings go to the manifest
 import * as db from './db.js';
 import * as drive from './drive.js';
 import { sheetsOf, merge, keepFiles } from './sheets.js';
+import { baseOf, mergeMarkers, mergeLoops, mergeSettings, same } from './together.js';
 
 // lalal.ai names its stems "<song>_<stem>_split_by_lalalai.mp3" (e.g. _bass /
 // _no_bass), and so does our own splitter. Loose files sharing a base name are
@@ -122,6 +129,45 @@ async function applyData(old, e) {
   await db.replaceLoops(local.id, e.loops || []);
 }
 
+// A project.json just read (e; null: unreadable, to be written anew). Changed here
+// too since it was last read or written: both are kept, and it is written again.
+async function takeIn(old, file, e) {
+  const local = await db.getSong(old.id);
+  if (!local) return;
+  const seen = { jsonId: file.id, jsonAt: file.modifiedTime, jsonUpdated: e?.updatedAt || 0, jsonNo: false, jsonWrote: false, ...(e ? { jsonBase: baseOf(e), jsonSeen: e.seen || [] } : {}) };
+  if (!e || !local.jsonAt || !local.updatedAt) { // (never read here before)
+    if (e) await applyData(local, e);
+    await db.patchSong(local.id, seen);
+    return;
+  }
+  const loopsHere = await db.getLoops(local.id).then((l) => l.map(({ songId, ...x }) => x));
+  let loops = e.loops || [];
+  await db.patchSong(local.id, (now) => {
+    const unread = now.jsonWrote && !!e.seen && !e.seen.includes(now.jsonUpdated);
+    const changed = unread || now.updatedAt > (now.jsonUpdated || 0), newer = now.updatedAt > (e.updatedAt || 0), base = (unread ? now.jsonPrev : now.jsonBase) || null;
+    const mine = now.settings?.sheets, sheets = merge(mine, e.settings?.sheets);
+    let settings = e.settings || now.settings || {}, markers = e.markers || [];
+    if (changed) {
+      settings = mergeSettings(base?.settings, now.settings, e.settings, newer);
+      markers = mergeMarkers(base?.markers, now.markers, e.markers);
+      loops = mergeLoops(base?.loops, loopsHere, e.loops, newer);
+    }
+    settings = { ...settings, ...(sheets.length ? { sheets } : {}) };
+    const order = (x) => JSON.stringify(baseOf(x), (k, v) => (v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort()) : v));
+    const ids = (l) => (l || []).map((s) => [s.id, s.at]).sort();
+    const more = !same(ids(sheets), ids(e.settings?.sheets)) || order({ settings, markers, loops }) !== order(e); // (this device has something to add)
+    return {
+      settings, markers,
+      duration: e.duration || now.duration,
+      updatedAt: more ? Math.max(Date.now(), (e.updatedAt || 0) + 1) : e.updatedAt,
+      sheetFiles: keepFiles(now.sheetFiles, mine, sheets),
+      ...(scoreFile(settings.score) === scoreFile(now.settings?.score) ? {} : { scoreBlob: null, scoreAt: null }), // replaced elsewhere: fetch the new one
+      ...seen,
+    };
+  });
+  if (!same(loops, loopsHere)) await db.replaceLoops(local.id, loops);
+}
+
 // Songs keep their settings in the manifest while they have no project.json:
 // under the one file's id, `base:<name>` for loose stems, `folder:<id>` for a
 // folder the app may not write in.
@@ -174,11 +220,10 @@ export async function readDrive(openId, onStep = () => {}) {
       if (fitAudio(song, audio) || moved || was !== p.name) await db.putSongRaw(song);
     }
     seen.add(song.id);
-    if (p.json && p.json.modifiedTime !== song.jsonAt) {
+    if (p.json && p.json.modifiedTime !== song.jsonAt && !(p.json.id === song.jsonId && p.json.modifiedTime < song.jsonAt)) { // (older than what we wrote: the list lags behind)
       let e = null;
       try { e = await drive.readJson(p.json.id); } catch (err) { if (!(err instanceof SyntaxError)) throw err; } // (unreadable: written anew)
-      if (e) await applyData(song, e);
-      await db.patchSong(song.id, { jsonId: p.json.id, jsonAt: p.json.modifiedTime, jsonUpdated: e?.updatedAt || 0, jsonNo: false });
+      await takeIn(song, p.json, e);
     } else if (!p.json && song.jsonId) await db.patchSong(song.id, { jsonId: null, jsonAt: null, jsonUpdated: 0 });
     // (a version from before transcriptions may have taken one for the chords)
     let now = await db.getSong(song.id);
@@ -306,10 +351,21 @@ export async function uploadPending(onSheet = () => {}, onFile = () => {}) {
 const XML = 'application/vnd.recordare.musicxml+xml';
 
 async function saveProject(s) {
-  const data = await dataOf(s);
+  // written by another device since we read it? Then that first.
+  if (s.jsonId && s.jsonAt) {
+    try {
+      const at = await drive.modifiedTime(s.jsonId);
+      if (at > s.jsonAt) {
+        await takeIn(s, { id: s.jsonId, modifiedTime: at }, await drive.readJson(s.jsonId));
+        s = await db.getSong(s.id);
+        if (!s || (s.updatedAt || 0) <= (s.jsonUpdated || 0)) return;
+      }
+    } catch (e) { if (!/^Drive 40[34]/.test(e.message)) throw e; }
+  }
+  const data = await dataOf(s), seen = [...(s.jsonSeen || []), s.jsonUpdated].filter(Boolean).slice(-30);
   try {
-    const r = await drive.writeProject(s.folderId, s.jsonId || null, { app: 'Slowdowner', version: 1, ...data });
-    await db.patchSong(s.id, { jsonId: r.id, jsonAt: r.modifiedTime, jsonUpdated: data.updatedAt, jsonNo: false });
+    const r = await drive.writeProject(s.folderId, s.jsonId || null, { app: 'Slowdowner', version: 1, ...data, seen });
+    await db.patchSong(s.id, { jsonId: r.id, jsonAt: r.modifiedTime, jsonUpdated: data.updatedAt, jsonBase: baseOf(data), jsonSeen: seen, jsonWrote: true, jsonPrev: s.jsonBase || null, jsonNo: false });
   } catch (e) {
     if (!/^Drive 40[34]/.test(e.message) || drive.isQuotaError(e)) throw e;
     await db.patchSong(s.id, { jsonNo: true });

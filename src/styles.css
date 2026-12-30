@@ -387,10 +387,10 @@ svg.chordgrid path, svg.chordgrid rect { stroke-width: 1.2; }
 .scoreadd { cursor: pointer; }
 .sheetseg .seg-btn { padding: 2px 12px; min-height: 32px; font-size: 13px; }
 .sheetseg.hidden { display: none; }
-/* writing down notes needs a mouse, a keyboard and room */
+/* writing down notes needs room, and best a mouse and keyboard (a tablet's may be off for a moment); not on a phone, also not on its side */
 .transcribectl { display: none; }
 .transcribectl select { width: auto; max-width: none; flex: none; }
-@media (min-width: 600px) and (hover: hover) and (pointer: fine) { .transcribectl { display: flex; } }
+@media (min-width: 600px) and (hover: hover) and (pointer: fine), (min-width: 600px) and (min-height: 600px) { .transcribectl { display: flex; } }
 .score-loop { position: absolute; background: var(--loop); border-bottom: 3px solid var(--loop-line); border-radius: 4px; }
 /* chord degrees: a row of labels under the music */
 .score-deg { position: absolute; transform: translateX(-50%); font: 600 11px/12px system-ui, -apple-system, "Segoe UI", sans-serif;
@@ -451,3 +451,7 @@ svg.chordgrid path, svg.chordgrid rect { stroke-width: 1.2; }
 .delayctl .eqselect { width: 100%; max-width: none; margin-top: 8px; }
 /* still opening: only Play and Projects work */
 #player.loading [inert]:not(.wavewrap) { opacity: .45; }
+/* signed out, with a project open */
+.offnote { display: flex; align-items: center; gap: 10px; margin: 0 0 8px; padding: 6px 6px 6px 12px; border: 1px solid var(--line); border-radius: 10px; font-size: 13px; color: var(--muted); }
+.offnote span { flex: 1; min-width: 0; }
+.offnote.hidden { display: none; }
