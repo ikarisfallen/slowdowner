@@ -476,6 +476,21 @@ export function makeSyncMap(points, secPerQ = 0.5) {
   };
 }
 
+// The song times of every `every`th bar, counted from the first full bar of each
+// chorus (so every chorus begins with one), and of the end of the last chorus.
+// form: the chart goes on, chorus after chorus, to the end of the recording.
+export function barTimes(score, map, every, { form = false, duration = Infinity } = {}) {
+  const B = score.bars, out = [], first = B.length > 1 && B[0].lenQ < B[1].lenQ - 1e-6 ? 1 : 0; // (a pickup bar)
+  const add = (q) => {
+    const t = Math.round(map.qToTime(q) * 1000) / 1000;
+    if (t > -0.05 && t < duration - 0.05) out.push(Math.max(0, t));
+  };
+  const n = form && isFinite(duration) ? Math.max(1, Math.min(200, Math.ceil(map.timeToQ(duration) / score.totalQ - 1e-6))) : 1;
+  for (let k = 0; k < n; k++) for (let i = first; i < B.length; i += every) add(k * score.totalQ + B[i].startQ);
+  add(n * score.totalQ);
+  return out;
+}
+
 // Add (or move) the sync point at q, dropping any point that would now run
 // backwards in time (so the map always moves forward).
 export function withSyncPoint(points, q, t) {

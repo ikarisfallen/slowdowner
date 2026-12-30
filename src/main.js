@@ -3,7 +3,7 @@ import { createMultiEngine } from './engines/multi.js';
 import { initDiag, diagEngineConfig, diagLatency, diagSingleStem, diagWatchContext, diagBackgroundLight, diagBackgroundConfig, diagBlendWhileLocked, diagBlendMode, diagNote } from './diag.js';
 import { DEFAULT_CONFIG, BACKGROUND_CONFIG, BLEND_CONFIG, BLEND_SLOW_BELOW } from './engines/signalsmith.js';
 import { Waveform, computePeaks, markerColor } from './waveform.js';
-import { scoreText, parseScore, barAtQ, makeSyncMap, withSyncPoint, chordAt, degreeLabel, formOnlyXml, withoutDegreeText, joinChorusMarks } from './score.js';
+import { scoreText, parseScore, barAtQ, makeSyncMap, barTimes, withSyncPoint, chordAt, degreeLabel, formOnlyXml, withoutDegreeText, joinChorusMarks } from './score.js';
 import { ScoreView } from './scoreview.js';
 import { readGrid, drawGrid } from './chordgrid.js';
 import { createEqChain, EqGraph, normalizeEq, BUILTIN_PRESETS, EQ_TYPES, BAND_COLORS, hasGain, hasQ, cloneBands, defaultBands, F_MIN, F_MAX, Q_MIN, Q_MAX } from './eq.js';
@@ -261,6 +261,18 @@ function render() {
       <h2>Markers</h2>
       <span style="flex:1"></span>
       <button class="iconbtn" id="markersClose" title="Close (Esc)" aria-label="Close markers">✕</button>
+    </div>
+    <div class="everybars hidden" id="everyBars">
+      <div class="everyrow">
+        <label for="everyCustom">Add a marker every</label>
+        <div class="spanfield">
+          <input type="number" id="everyCustom" class="spaninput" min="1" max="64" step="1" value="2" inputmode="numeric" />
+          <span class="spinbtns"><button class="spinbtn" id="everyUp" tabindex="-1" aria-label="More bars">${ICON_STEP_UP}</button><button class="spinbtn" id="everyDown" tabindex="-1" aria-label="Fewer bars">${ICON_STEP_DOWN}</button></span>
+        </div>
+        <span id="everyUnit">bars</span>
+        <button class="btn" id="everyAdd">Add</button>
+      </div>
+      <div class="everymsg muted" role="status"><span id="everyMsg"></span> <button class="btn ghost hidden" id="everyUndo">Undo</button></div>
     </div>
     <div class="markerhead">
       <label class="checkall"><input type="checkbox" id="markerSelectAll" /><span class="muted" style="font-size:12px">Select all</span></label>
@@ -1528,6 +1540,68 @@ function toggleMarkersPanel(force) {
   renderMarkers();
   $(state.markersExpanded ? '#markersClose' : '#markersOpen').focus({ preventScroll: true });
 }
+// Markers from the sheet music: one every so many bars, all along the recording.
+let everyAdded = null; // the last ones added: { song, times }, for Undo
+const everyCount = () => Math.max(1, Math.min(64, Math.round(Number($('#everyCustom').value)) || 2));
+// Which sheet to count the bars of: the chords, if they are lined up (they have the
+// choruses), else the one on show. → { id, cfg }, or null with nothing lined up.
+function everySheet() {
+  for (const id of [null, scoreId()]) {
+    const cfg = sheets.cfgOf(state.song, id);
+    if (cfg?.sync?.length && (sheets.fileOf(state.song, id).blob || (state.score && id === scoreId()))) return { id, cfg };
+  }
+  return null;
+}
+function syncEveryBars() {
+  const box = $('#everyBars'), song = state.song;
+  if (!box) return;
+  box.classList.toggle('hidden', !song || !(song.settings?.score || sheets.sheetsOf(song).length));
+  const ready = !!(state.buffer && song && everySheet());
+  $('#everyAdd').disabled = $('#everyCustom').disabled = !ready;
+  $('#everyUp').disabled = !ready || everyCount() >= 64;
+  $('#everyDown').disabled = !ready || everyCount() <= 1;
+  $('#everyUnit').textContent = everyCount() === 1 ? 'bar' : 'bars';
+  if (everyAdded && (everyAdded.song !== song || !everyAdded.times.some((t) => state.markers.includes(t)))) everyAdded = null;
+  $('#everyUndo').classList.toggle('hidden', !everyAdded);
+  $('#everyMsg').textContent = !ready ? 'Line the sheet music up with the recording first (Sync, above the music).'
+    : everyAdded ? `Added ${everyAdded.times.length} marker${everyAdded.times.length === 1 ? '' : 's'}.` : '';
+}
+async function addEveryBars() {
+  const song = state.song, from = song && everySheet(), every = everyCount();
+  if (!from || !state.buffer) return;
+  try {
+    const parsed = from.id === scoreId() && state.score ? state.score.parsed : parseScore(await scoreText(sheets.fileOf(song, from.id).blob));
+    if (state.song !== song || !state.buffer) return;
+    const map = makeSyncMap(from.cfg.sync, 60 / (parsed.tempo || 120));
+    const all = barTimes(parsed, map, every, { form: !from.id && from.cfg.form !== false, duration: state.buffer.duration });
+    const near = Math.max(0.05, Math.min(0.25, (map.qToTime(parsed.totalQ) - map.qToTime(0)) / parsed.totalQ / 2)); // half a beat
+    const times = all.filter((t) => !state.markers.some((m) => Math.abs(m - t) < near)); // (that bar has one already)
+    $('#everyCustom').value = String(every);
+    if (!times.length) { toast('Those bars already have markers'); return; }
+    everyAdded = { song, times };
+    changeMarkers([...state.markers, ...times].sort((a, b) => a - b));
+  } catch (e) {
+    console.error('Markers from the sheet music failed:', e);
+    toast('Couldn’t read the sheet music');
+  }
+}
+function undoEveryBars() {
+  if (!everyAdded) return;
+  const gone = new Set(everyAdded.times);
+  everyAdded = null;
+  changeMarkers(state.markers.filter((t) => !gone.has(t)));
+}
+// Many markers at once: a loop between two of them stays on the same stretch.
+function changeMarkers(next) {
+  const a = next.indexOf(state.markers[state.markerWinIdx]), b = next.indexOf(state.markers[state.markerWinIdx + state.span]);
+  const looping = state.loopOn && state.markerLoopActive;
+  state.markers = next;
+  if (looping && a >= 0 && b > a) { state.markerWinIdx = a; state.span = b - a; }
+  persistMarkers();
+  renderMarkers();
+  wave.setState({ markers: next });
+  if (looping && state.markerLoopActive && !(a >= 0 && b > a)) applyMarkerLoop({ seekToStart: false });
+}
 function updateMarkerSelectionUI() {
   // keep the selection set limited to markers that still exist
   for (const t of [...state.selectedMarkers]) if (!state.markers.includes(t)) state.selectedMarkers.delete(t);
@@ -1564,6 +1638,7 @@ function renderMarkers() {
   if (fb) fb.disabled = state.markers.length < 2;
   const count = $('#markersCount');
   if (count) count.textContent = String(state.markers.length);
+  syncEveryBars();
   const box = $('#markerlist');
   if (!box) return;
   if (!state.markers.length) {
@@ -2163,6 +2238,7 @@ function syncScoreUI() {
   }
   showSelected();
   updateWaveBars();
+  syncEveryBars();
   grader.sync();
 }
 
@@ -3012,6 +3088,14 @@ function wireShell() {
   $('#deleteCurrentMarker').onclick = () => deleteCurrentMarker();
   $('#markersOpen').onclick = () => toggleMarkersPanel(true);
   $('#markersClose').onclick = $('#markersBackdrop').onclick = () => toggleMarkersPanel(false);
+  $('#everyCustom').addEventListener('focus', (e) => e.target.select());
+  $('#everyCustom').addEventListener('input', syncEveryBars);
+  $('#everyCustom').addEventListener('change', (e) => { e.target.value = String(everyCount()); syncEveryBars(); });
+  $('#everyCustom').addEventListener('keydown', (e) => { if (e.key === 'Enter') addEveryBars(); });
+  $('#everyUp').onclick = () => { $('#everyCustom').value = String(Math.min(64, everyCount() + 1)); syncEveryBars(); };
+  $('#everyDown').onclick = () => { $('#everyCustom').value = String(Math.max(1, everyCount() - 1)); syncEveryBars(); };
+  $('#everyAdd').onclick = addEveryBars;
+  $('#everyUndo').onclick = undoEveryBars;
   $('#markerSelectAll').onchange = (e) => toggleSelectAllMarkers(e.target.checked);
   $('#deleteSelectedMarkers').onclick = () => deleteSelectedMarkers();
 
