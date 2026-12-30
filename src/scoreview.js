@@ -315,7 +315,8 @@ export class ScoreView {
     this._finish(lines, SHOWN_LINES);
     return { c, svg: svg.cloneNode(true), lines };
   }
-  // Draw the chunk, again while there are lines whose words touch.
+  // Draw the chunk, again while there are lines whose chord symbols touch. (Only those:
+  // a tempo mark and "Swing" over the same note touch however few bars are on the line.)
   _engrave() {
     const osmd = this.osmd, touching = (osmd.EngravingRules.PlannedLines = new Set());
     for (let again = 0; again < 4; again++) {
@@ -323,11 +324,12 @@ export class ScoreView {
       const svg = this.work.querySelector('svg'), GS = osmd.GraphicSheet, unit = 10 * osmd.zoom, had = touching.size;
       if (!svg) return;
       const top = svg.getBoundingClientRect().top;
-      const words = [...svg.querySelectorAll('text')].map((t) => t.getBoundingClientRect()).filter((r) => r.width > 0).sort((p, q) => p.left - q.left);
+      const words = [...svg.querySelectorAll('text')].map((t) => { const { left, right, top, bottom, width } = t.getBoundingClientRect(); return { left, right, top, bottom, width, text: t.textContent }; }).filter((r) => r.width > 0).sort((p, q) => p.left - q.left);
       let first = 0;
       for (const sys of GS.MusicPages[0]?.MusicSystems || []) {
         const ps = sys.PositionAndShape, y0 = top + (ps.AbsolutePosition.y + ps.BorderMarginTop) * unit, y1 = top + (ps.AbsolutePosition.y + ps.BorderMarginBottom) * unit;
-        const n = sys.GraphicalMeasures.length, here = words.filter((r) => (r.top + r.bottom) / 2 > y0 && (r.top + r.bottom) / 2 < y1);
+        const chords = new Set(sys.GraphicalMeasures.flat().flatMap((m) => m?.staffEntries || []).flatMap((e) => e.graphicalChordContainers || []).map((h) => h.GraphicalLabel?.Label?.text));
+        const n = sys.GraphicalMeasures.length, here = words.filter((r) => chords.has(r.text) && (r.top + r.bottom) / 2 > y0 && (r.top + r.bottom) / 2 < y1);
         const hit = here.some((p, i) => here.slice(i + 1).some((q) => q.left < p.right - 1 && Math.min(p.bottom, q.bottom) - Math.max(p.top, q.top) > 4));
         if (hit && n > 1) touching.add(`${first}:${n}`);
         first += n;
