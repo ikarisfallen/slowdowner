@@ -2379,7 +2379,7 @@ async function attachScore(file, bookId = null) {
     ext: head[0] === 0x50 && head[1] === 0x4b ? 'mxl' : 'musicxml',
     driveFileId: null,
     ...(bookId ? { bookId } : {}),
-    sync: old?.sync || [], // a corrected version of the same score keeps its sync
+    sync: old ? old.sync || [] : sheets.keptSync(song), // a corrected version of the same score keeps its sync
     ...(old?.form === false ? { form: false } : {}),
   };
   if (old?.driveFileId && drive.isConnected()) drive.deleteFile(old.driveFileId);

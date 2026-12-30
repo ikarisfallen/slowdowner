@@ -81,6 +81,12 @@ export async function sameChart(a, b) {
   const rest = (c) => JSON.stringify([c.sync.map((p) => [p.q, p.t]), c.form]);
   return rest(a) === rest(b) && (a.xml === b.xml || (await chartText(a)) === (await chartText(b)));
 }
+// Where the bars are, for a chord sheet added after the last one was removed: the
+// sync points the latest transcription was written with. []: none.
+export function keptSync(song) {
+  const of = (s) => (s.chart?.sync?.length ? s.chart.sync : s.work?.seed || []).map(({ q, t }) => ({ q, t }));
+  return sheetsOf(song).slice().sort((a, b) => (b.at || 0) - (a.at || 0)).map(of).find((p) => p.length) || [];
+}
 
 export const sheetFileName = (song, name, ext) => `${song} (${name}).${ext === 'mxl' ? 'mxl' : 'musicxml'}`;
 export async function hasNotes(blob) {
