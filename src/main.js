@@ -1134,23 +1134,24 @@ function nudge(delta) {
 }
 
 // ---------- controls ----------
-function setSpeed(pct) {
+function setSpeed(pct, save = true) {
   state.speed = Math.max(25, Math.min(150, Math.round(pct))) / 100;
   syncSegLine('speed', Math.round(state.speed * 100));
   state.engine?.setSpeed(state.speed);
   grader.sync();
-  persistSettings();
+  if (save) persistSettings();
 }
-function setPitch(st) {
+function setPitch(st, save = true) {
   state.pitch = Math.max(-12, Math.min(12, Math.round(st)));
   syncPitchLine();
   state.engine?.setPitch(state.pitch);
   grader.sync();
-  persistSettings();
+  if (save) persistSettings();
 }
+// (showing a project's settings is no change to it: nothing to save)
 function syncControls() {
-  setSpeed(state.speed * 100);
-  setPitch(state.pitch);
+  setSpeed(state.speed * 100, false);
+  setPitch(state.pitch, false);
   syncEqUI();
   updateLoopReadout();
 }
@@ -1181,9 +1182,10 @@ function mixRow({ name, get, setVolume, setMuted }) {
         <div class="tname">${escapeHtml(name)}</div>
         <input type="range" class="tvol" min="0" max="150" step="1" aria-label="${escapeHtml(name)} volume" />
         <div class="tval mono muted"></div>
+        <button class="btn ghost volreset" title="Reset to 100%" aria-label="Reset ${escapeHtml(name)} volume to 100%">Reset</button>
       </div>
     </div>`);
-  const row = group.querySelector('.trackrow'), slider = group.querySelector('.tvol'), mute = group.querySelector('.mutebtn');
+  const row = group.querySelector('.trackrow'), slider = group.querySelector('.tvol'), mute = group.querySelector('.mutebtn'), reset = group.querySelector('.volreset');
   group.show = () => {
     const { volume, muted } = get();
     row.classList.toggle('muted-row', muted);
@@ -1191,9 +1193,16 @@ function mixRow({ name, get, setVolume, setMuted }) {
     mute.textContent = muted ? '🔇' : '🔊';
     slider.value = String(Math.round(volume * 100));
     group.querySelector('.tval').textContent = `${Math.round(volume * 100)}%`;
+    reset.disabled = Math.round(volume * 100) === 100;
   };
   slider.addEventListener('input', () => { setVolume(Number(slider.value) / 100); group.show(); });
   mute.onclick = () => { setMuted(!get().muted); group.show(); };
+  reset.onclick = () => { // (a muted track stays muted)
+    const { muted } = get();
+    setVolume(1);
+    if (muted) setMuted(true);
+    group.show();
+  };
   group.show();
   return group;
 }
@@ -2825,11 +2834,9 @@ let persistTimer;
 function persistSettings() {
   if (!state.song) return;
   clearTimeout(persistTimer);
+  const { song: { id }, speed, pitch } = state; // (another project may be open by then)
   persistTimer = setTimeout(() => {
-    db.updateSongSettings(state.song.id, {
-      speed: state.speed,
-      pitch: state.pitch,
-    }).then(schedulePush);
+    db.updateSongSettings(id, { speed, pitch }).then(schedulePush);
   }, 300);
 }
 

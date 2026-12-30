@@ -177,6 +177,9 @@ input[type="range"] { width: 100%; height: 34px; accent-color: var(--accent); }
 .trackrow .tname { min-width: 72px; flex: 0 0 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .trackrow .tvol { flex: 1; height: 34px; accent-color: var(--accent); min-width: 80px; }
 .trackrow .tval { width: 44px; text-align: right; font-size: 13px; }
+.trackrow .volreset { flex: none; min-height: 34px; padding: 4px 8px; font-size: 13px; white-space: nowrap; }
+.trackrow .volreset:disabled { opacity: 0.3; cursor: default; }
+@media (max-width: 600px) { .trackrow { gap: 4px; } .trackrow .tname { min-width: 58px; } .trackrow .tval { width: 40px; } .trackrow .volreset { padding: 4px 6px; } }
 .trackrow.muted-row .tname { opacity: 0.5; }
 .trackgroup { padding: 4px 0; border-bottom: 1px solid var(--line); }
 .trackgroup:last-child { border-bottom: 0; }
