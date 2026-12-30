@@ -393,11 +393,11 @@ svg.chordgrid path, svg.chordgrid rect { stroke-width: 1.2; }
 .scorectl { display: flex; align-items: center; gap: 8px; margin-top: 10px; }
 .scorectl-label { font-size: 13px; white-space: nowrap; }
 .scorename { font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
-/* phones: the name beside the label, the buttons on a line below */
-@media (max-width: 600px) { .scorectl { flex-wrap: wrap; } .scorename:not(:empty) { flex: 1 1 calc(100% - 90px); } }
-.scoreadd { cursor: pointer; }
 .sheetseg .seg-btn { padding: 2px 12px; min-height: 32px; font-size: 13px; }
 .sheetseg.hidden { display: none; }
+/* phones: the name beside the label, the buttons on a line below */
+@media (max-width: 600px) { .sheetseg { flex: none; } .sheetseg .more { display: none; } .sheetseg .seg-btn { padding-inline: 9px; } .scorectl { flex-wrap: wrap; } .scorectl .btn { padding-inline: 11px; } .scorename:not(:empty) { flex: 1 1 calc(100% - 90px); } }
+.scoreadd { cursor: pointer; }
 /* writing down notes needs room, and best a mouse and keyboard (a tablet's may be off for a moment); not on a phone, also not on its side */
 .transcribectl { display: none; }
 .transcribectl select { width: auto; max-width: none; flex: none; }

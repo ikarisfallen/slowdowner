@@ -299,6 +299,11 @@ export async function moveFile(id, folder, token = null) {
   if (!r.ok) throw new Error(`Drive ${r.status}: ${(await r.text().catch(() => '')).slice(0, 200)}`);
 }
 
+// Another name for a file of the app's own. (Its time stays: what's in it is the same.)
+export async function renameFile(f, name) {
+  await api(`https://www.googleapis.com/drive/v3/files/${f.id}?fields=id`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name, modifiedTime: f.modifiedTime }) });
+}
+
 // To Drive's bin (30 days), with all that's in it.
 export async function trash(id) {
   await api(`https://www.googleapis.com/drive/v3/files/${id}?fields=id`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: '{"trashed":true}' });

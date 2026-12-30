@@ -16,6 +16,8 @@
 // The files themselves are kept on the song record of each device: scoreBlob /
 // scoreAt, and sheetFiles[id] = { blob, at, dirty (to be uploaded) }.
 // Everywhere below, id null means settings.score.
+import { scoreText } from './score.js';
+
 export const sheetsOf = (song) => (song?.settings?.sheets || []).filter((s) => !s.gone);
 export function shownId(song) {
   const all = sheetsOf(song), id = song?.settings?.sheet;
@@ -50,8 +52,15 @@ export function keepFiles(files, before, next) {
   return out;
 }
 
-// What to call them on the buttons.
-export function scoreLabel(cfg) {
+// What a sheet is called: on the buttons, in its file's name in Drive and in one
+// that is exported. `notes`: whether the project's own file (id null) has notes in
+// it, or only chords (null: not known yet).
+export function sheetName(cfg, id, notes = null) {
+  if (id) return `${cfg?.name || 'Notes'} transcription`;
   const part = / - ((?:.+ )?(?:chords|head|bassline|solo))$/i.exec(cfg?.name || '')?.[1];
-  return part ? part[0].toUpperCase() + part.slice(1) : 'Chords';
+  return part ? part[0].toUpperCase() + part.slice(1) : notes === false ? 'Chords' : 'Added sheet';
+}
+export const sheetFileName = (song, name, ext) => `${song} (${name}).${ext === 'mxl' ? 'mxl' : 'musicxml'}`;
+export async function hasNotes(blob) {
+  try { return blob ? /<pitch[\s>]/.test(await scoreText(blob)) : null; } catch { return null; }
 }

@@ -400,10 +400,11 @@ function render() {
       <span style="flex:1"></span>
       <button class="btn" id="scoreBook" title="Pick a tune from the songbook in your Google Drive" aria-haspopup="dialog">Songbook…</button>
       <label class="btn scoreadd" id="scoreAddBtn" title="Add a MusicXML file (.mxl or .musicxml, e.g. exported from MuseScore)"><span id="scoreAddLabel">Add…</span><input type="file" id="scoreFile" hidden /></label>
+      <button class="btn hidden" id="scoreExport" title="Download the sheet on show as a MusicXML file, to print from MuseScore for instance">Export</button>
       <button class="btn ghost hidden" id="scoreRemove">Remove</button>
     </div>
     <div class="control scorectl transcribectl">
-      <span class="muted scorectl-label">Write down the notes of</span>
+      <span class="muted scorectl-label" id="transcribeLabel">Write down the notes of</span>
       <select id="transcribeStem" class="eqselect" aria-label="Stem to transcribe"></select>
       <button class="btn" id="transcribeGo" title="Opens the transcriber: it writes the notes from the sound, you correct them and save them in this project">Transcribe</button>
     </div>
@@ -1990,6 +1991,7 @@ async function loadScore(song) {
   showScoreMsg('');
   syncScoreUI();
   if (!scoreCfg()) return;
+  nameAdded(song);
   const id = scoreId();
   $('#scoreWrap').classList.remove('hidden'); // laid out before drawing (the view measures it)
   showScoreMsg('Loading sheet music…');
@@ -2225,8 +2227,12 @@ function syncScoreUI() {
   $('#player').classList.toggle('withscore', !!cfg);
   $('#scoreWrap').classList.toggle('hidden', !cfg);
   $('#scoreBar').classList.toggle('hidden', !cfg);
-  $('#scoreName').textContent = cfg ? cfg.name : '';
-  $('#scoreAddLabel').textContent = state.song?.settings?.score ? 'Replace…' : 'Add…';
+  const added = state.song?.settings?.score;
+  $('#scoreName').textContent = cfg ? (scoreId() ? sheets.sheetName(cfg, scoreId()) : cfg.name) : '';
+  $('#scoreAddLabel').textContent = added ? 'Replace…' : 'Add…';
+  // (these two change the added sheet: not while another one is on show)
+  for (const b of ['#scoreAddBtn', '#scoreBook']) $(b).classList.toggle('hidden', !!added && !!scoreId());
+  $('#scoreExport').classList.toggle('hidden', !cfg);
   $('#scoreRemove').classList.toggle('hidden', !cfg);
   syncSheetSeg();
   $('#scoreDegOpt').classList.toggle('hidden', !sc?.parsed.chords.length || chordsOnly);
@@ -2257,17 +2263,57 @@ function syncScoreUI() {
   grader.sync();
 }
 
-// Which sheet is on show: the chords, or the notes of a stem that was transcribed.
+// Whether the added sheet has notes in it, or only chords: found out from the file.
+let addedNotes = null; // { song (its id), file (which one), notes }
+const addedName = (song) => {
+  const cfg = song.settings.score, known = addedNotes?.song === song.id && addedNotes.file === cfg.name;
+  return sheets.sheetName(cfg, null, known ? addedNotes.notes : null);
+};
+async function nameAdded(song) {
+  const cfg = song.settings?.score;
+  if (!cfg) return;
+  const notes = await sheets.hasNotes(song.scoreBlob);
+  if (notes === null) return;
+  addedNotes = { song: song.id, file: cfg.name, notes };
+  if (state.song === song) syncSheetSeg();
+}
+// The sheet on show as a file, to print from MuseScore for instance.
+async function exportSheet() {
+  const song = state.song, cfg = scoreCfg(), id = scoreId();
+  if (!cfg) return;
+  try {
+    const blob = await ensureScoreBlob(song, id);
+    if (!blob) { toast('That sheet isn’t on this device yet: connect Google Drive'); return; }
+    if (!id) await nameAdded(song);
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = sheets.sheetFileName(song.name, id ? sheets.sheetName(cfg, id) : addedName(song), cfg.ext).replace(/[\\/:*?"<>|]+/g, '_');
+    document.body.append(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+    toast(`Exported ${a.download}`);
+  } catch (e) {
+    console.error('Export failed:', e);
+    toast(`Not exported: ${e.message}`);
+  }
+}
+
+// Which sheet is on show: the added one, or the notes of a stem that was transcribed.
 function syncSheetSeg() {
   const seg = $('#sheetSeg'), song = state.song, notes = sheets.sheetsOf(song), chords = song?.settings?.score;
-  const all = [...(chords ? [[null, sheets.scoreLabel(chords)]] : []), ...notes.map((s) => [s.id, s.name])];
+  const all = [...(chords ? [[null, addedName(song)]] : []), ...notes.map((s) => [s.id, sheets.sheetName(s, s.id)])];
   seg.classList.toggle('hidden', all.length < 2);
   seg.replaceChildren(...all.map(([id, name]) => {
     const b = document.createElement('button');
     b.className = 'seg-btn';
     b.classList.toggle('on', id === scoreId());
     b.setAttribute('aria-pressed', String(id === scoreId()));
-    b.textContent = name;
+    b.setAttribute('aria-label', name);
+    const [, short, rest] = /^(.*?)( sheet| transcription)?$/.exec(name), more = document.createElement('span');
+    more.className = 'more'; // (left out on a phone; the row below the music has the whole name)
+    more.textContent = rest || '';
+    b.append(short, more);
     b.onclick = () => showSheet(id);
     return b;
   }));
@@ -2288,14 +2334,21 @@ async function showSheet(id) {
 function syncTranscribe() {
   const song = state.song, sel = $('#transcribeStem');
   if (!song) return;
-  const list = state.tracks.map((t) => ({ key: t.stem || t.id, name: t.name })), had = sheets.sheetsOf(song);
+  const every = state.tracks.map((t) => ({ key: t.stem || t.id, name: t.name })), had = sheets.sheetsOf(song);
+  // only the stems of one instrument: not what is left without it ("No bass"), unless its notes were written down before
+  const alone = every.filter((t) => !(/^no[ _-]/i.test(t.key) || /^no[ _-]/i.test(t.name) || /^(instrumental|accompaniment|backing|music)\b/i.test(t.key)) || had.some((s) => s.stem === t.key));
+  const list = alone.length ? alone : every, one = list.length === 1;
   const first = (scoreId() && sheets.cfgOf(song, scoreId()).stem) || list.find((t) => /^bass$/i.test(t.key))?.key || list.find((t) => /bass/i.test(t.key) && !/no.?bass/i.test(t.key))?.key || list[0]?.key;
   const key = [song.id, first, ...list.map((t) => t.key)].join('|');
   if (sel.dataset.key !== key) {
     sel.dataset.key = key;
-    sel.replaceChildren(...list.map((t) => new Option(list.length > 1 ? t.name : 'The whole recording', t.key, false, t.key === first)));
+    sel.replaceChildren(...list.map((t) => new Option(t.name, t.key, false, t.key === first)));
   }
-  $('#transcribeGo').textContent = had.some((s) => s.stem === sel.value) ? 'Edit the notes' : 'Transcribe';
+  // one to choose from: no list, the button says which
+  const done = had.some((s) => s.stem === sel.value), whole = every.length < 2, name = one && !whole ? list[0].name.replace(/^[A-Z][a-z]*$/, (w) => w.toLowerCase()) : '';
+  sel.classList.toggle('hidden', one);
+  $('#transcribeLabel').classList.toggle('hidden', one);
+  $('#transcribeGo').textContent = done ? `Edit the ${name && `${name} `}transcription` : name ? `Transcribe the ${name}` : whole ? 'Transcribe the whole recording' : 'Transcribe';
 }
 function openTranscriber() {
   stopPlayback();
@@ -2428,7 +2481,7 @@ async function removeScore() {
   const cfg = scoreCfg(), id = scoreId();
   if (!cfg) return;
   if (id) { // a transcription
-    if (!confirm(`Delete the notes of “${cfg.name}”? What was transcribed and corrected is lost.`)) return;
+    if (!confirm(`Delete the “${sheets.sheetName(cfg, id)}”? What was transcribed and corrected is lost.`)) return;
     if (cfg.driveFileId && drive.isConnected()) drive.deleteFile(cfg.driveFileId);
     song.settings = sheets.without(song.settings, id);
     await db.setSheetDraft(song.id, cfg.stem, null);
@@ -3073,6 +3126,7 @@ function wireShell() {
   $('#loopToggle').onclick = () => toggleLoop();
 
   // sheet music
+  $('#scoreExport').onclick = exportSheet;
   const scoreFile = $('#scoreFile');
   scoreFile.addEventListener('change', () => { if (scoreFile.files[0]) attachScore(scoreFile.files[0]); scoreFile.value = ''; });
   $('#scoreRemove').onclick = () => removeScore();

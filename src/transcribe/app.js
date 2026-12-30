@@ -2848,7 +2848,7 @@
     if (!state.xml) return;
     const blob = new Blob([state.xml], { type: 'application/vnd.recordare.musicxml+xml' });
     const a = document.createElement('a');
-    const base = (params.title || state.fileName.replace(/\.[^.]+$/, '')).replace(/[\\/:*?"<>|]+/g, '_');
+    const base = ((PROJECT && PROJECT.exportName.replace(/\.[^.]+$/, '')) || params.title || state.fileName.replace(/\.[^.]+$/, '')).replace(/[\\/:*?"<>|]+/g, '_');
     a.href = URL.createObjectURL(blob);
     a.download = base + '.musicxml';
     document.body.appendChild(a);

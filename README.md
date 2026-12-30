@@ -83,7 +83,8 @@ Slowdowner/
     Happy People_bass_split_by_lalalai.mp3       its stems …
     Happy People_no_bass_split_by_lalalai.mp3
     project.json                   markers, loops, settings, pinned, which sheet music
-    Happy People (sheet music).musicxml          only if it has sheet music of its own
+    Happy People (Added sheet).musicxml          sheet music added by hand (“Chords” when it has no notes)
+    Happy People (Bass transcription).musicxml   the notes of a stem, from the transcriber
   So What/
     So What.mp3                    … or one file for the whole song
     project.json

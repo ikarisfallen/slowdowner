@@ -29,7 +29,7 @@
 //              hand): it goes up again from here
 import * as db from './db.js';
 import * as drive from './drive.js';
-import { sheetsOf, merge, keepFiles } from './sheets.js';
+import { sheetsOf, merge, keepFiles, sheetName, sheetFileName, hasNotes } from './sheets.js';
 import { baseOf, mergeMarkers, mergeLoops, mergeSettings, same } from './together.js';
 
 // lalal.ai names its stems "<song>_<stem>_split_by_lalalai.mp3" (e.g. _bass /
@@ -243,6 +243,13 @@ export async function readDrive(openId, onStep = () => {}) {
     for (const s of sheetsOf(now)) {
       if (now.sheetFiles?.[s.id]?.blob && await gone(s.driveFileId)) { await db.patchSheetFile(song.id, s.id, { dirty: true }); lib.lost = true; }
     }
+    // Names from before they said which sheet it is: "(sheet music)", and "(Bass)" for a transcription
+    for (const f of p.scores) {
+      const x = sheetsOf(now).find((s) => s.driveFileId === f.id), end = x ? ` (${x.name}).musicxml` : f.id === chords && / \(sheet music\)\.\w+$/.exec(f.name)?.[0];
+      if (!f.isAppAuthorized || !end || !f.name.endsWith(end) || (!x && !now.scoreBlob)) continue;
+      const name = sheetFileName(f.name.slice(0, -end.length), sheetName(x || now.settings.score, x?.id, x ? null : await hasNotes(now.scoreBlob)), f.name.split('.').pop());
+      try { await drive.renameFile(f, name); } catch (e) { console.warn('Not renamed:', f.name, e.message); }
+    }
     // sheet music put in the folder by hand
     const scores = p.scores.filter((f) => !sheetsOf(now).some((s) => s.driveFileId === f.id));
     if (now.settings?.score === undefined && scores.length === 1) {
@@ -334,7 +341,7 @@ export async function uploadPending(onSheet = () => {}, onFile = () => {}) {
     if (sheet) {
       const mxl = sc.ext === 'mxl';
       await attempt(`the sheet music of ${s.name}`, async () => {
-        const id = await drive.uploadFile(`${s.name} (sheet music).${mxl ? 'mxl' : 'musicxml'}`, s.scoreBlob, mxl ? 'application/vnd.recordare.musicxml' : XML, folder);
+        const id = await drive.uploadFile(sheetFileName(s.name, sheetName(sc, null, await hasNotes(s.scoreBlob)), sc.ext), s.scoreBlob, mxl ? 'application/vnd.recordare.musicxml' : XML, folder);
         await db.setScoreDriveId(s.id, id);
         onSheet(s.id, null, id);
       });
@@ -349,7 +356,7 @@ export async function uploadPending(onSheet = () => {}, onFile = () => {}) {
           try { at = await drive.updateFile(id, blob, XML); } catch (e) { if (!/^Drive 40[34]/.test(e.message) || drive.isQuotaError(e)) throw e; id = null; } // (gone, or not the app's own)
         }
         if (!id) {
-          id = await drive.uploadFile(`${s.name} (${x.name}).musicxml`, blob, XML, folder);
+          id = await drive.uploadFile(sheetFileName(s.name, sheetName(x, x.id)), blob, XML, folder);
           at = await drive.modifiedTime(id);
           await db.patchScore(s.id, { driveFileId: id }, x.id);
           onSheet(s.id, x.id, id);

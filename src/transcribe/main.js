@@ -12,7 +12,7 @@ import SignalsmithStretch from 'signalsmith-stretch';
 import * as db from '../db.js';
 import * as drive from '../drive.js';
 import * as projects from '../projects.js';
-import { cfgOf, fileOf, sheetsOf } from '../sheets.js';
+import { cfgOf, fileOf, sheetsOf, sheetName, sheetFileName } from '../sheets.js';
 import { scoreText, parseScore, makeSyncMap } from '../score.js';
 
 window.opensheetmusicdisplay = osmd;
@@ -69,8 +69,7 @@ async function openProject(song, stem) {
   if (blob) try { parsed = parseScore(await scoreText(blob)); } catch (e) { console.warn('No chords:', e.message); }
   const sync = parsed && cfg?.sync?.length ? cfg.sync.slice().sort((a, b) => a.q - b.q) : null;
 
-  document.title = `${song.name} · ${mine.name}`;
-  $('#page-title').textContent = `${song.name} · ${mine.name}`;
+  document.title = $('#page-title').textContent = `${song.name} · ${sheetName(mine, stem)}`;
   $('#file-name').textContent = sync ? '' : parsed ? 'The chords aren’t lined up with the recording yet: this guesses where the bars are. Sync them in Slowdowner first for a better start.' : '';
   document.querySelectorAll('[data-files]').forEach((e) => (e.hidden = true));
   const save = $('#save-btn'), note = $('#save-note'), toDrive = $('#drive-btn');
@@ -99,7 +98,7 @@ async function openProject(song, stem) {
   $('#back-btn').onclick = async (e) => { if (timer) { e.preventDefault(); await keep(); location.href = './'; } };
 
   BT.project = {
-    name: song.name, instrument: instrumentOf(stem, mine.name), work, sync, tempo: parsed?.tempo || null, form: cfg?.form !== false,
+    name: song.name, exportName: sheetFileName(song.name, sheetName(mine, stem)), instrument: instrumentOf(stem, mine.name), work, sync, tempo: parsed?.tempo || null, form: cfg?.form !== false,
     map: sync && makeSyncMap(sync, 60 / (parsed.tempo || 120)), changed,
   };
   await start();
