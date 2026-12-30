@@ -1545,15 +1545,13 @@ function toggleMarkersPanel(force) {
 // Markers from the sheet music: one every so many bars, all along the recording.
 let everyAdded = null; // the last ones added: { song, times }, for Undo
 const everyCount = () => Math.max(1, Math.min(64, Math.round(Number($('#everyCustom').value)) || 2));
-// Which sheet to count the bars of: the chords, if they are lined up (they have the
-// choruses), else the one on show. → { id, cfg }, or null with nothing lined up.
-function everySheet() {
-  for (const id of [null, scoreId()]) {
-    const cfg = sheets.cfgOf(state.song, id);
-    if (cfg?.sync?.length && (sheets.fileOf(state.song, id).blob || (state.score && id === scoreId()))) return { id, cfg };
-  }
-  return null;
-}
+// Which sheet says where the bars are: the one on show, as for a tap on the music, if
+// it is lined up, else the chords. → { id, cfg }, or null with nothing lined up.
+const linedUp = (id) => {
+  const cfg = sheets.cfgOf(state.song, id);
+  return cfg?.sync?.length && (sheets.fileOf(state.song, id).blob || (state.score && id === scoreId())) ? { id, cfg } : null;
+};
+const everySheet = () => linedUp(scoreId()) || linedUp(null);
 function syncEveryBars() {
   const box = $('#everyBars'), song = state.song;
   if (!box) return;
@@ -1572,10 +1570,16 @@ async function addEveryBars() {
   const song = state.song, from = song && everySheet(), every = everyCount();
   if (!from || !state.buffer) return;
   try {
-    const parsed = from.id === scoreId() && state.score ? state.score.parsed : parseScore(await scoreText(sheets.fileOf(song, from.id).blob));
+    const read = async (s) => {
+      const parsed = s.id === scoreId() && state.score ? state.score.parsed : parseScore(await scoreText(sheets.fileOf(song, s.id).blob));
+      return { score: parsed, map: makeSyncMap(s.cfg.sync, 60 / (parsed.tempo || 120)), points: s.cfg.sync, form: !s.id && s.cfg.form !== false };
+    };
+    const main = await read(from), chart = from.id ? linedUp(null) : null;
+    // (a transcription is one long pass: the chords, if they are lined up too, say where each chorus begins)
+    const count = chart ? await read(chart).catch(() => main) : main;
     if (state.song !== song || !state.buffer) return;
-    const map = makeSyncMap(from.cfg.sync, 60 / (parsed.tempo || 120));
-    const all = barTimes(parsed, map, every, { form: !from.id && from.cfg.form !== false, duration: state.buffer.duration });
+    const { score: parsed, map } = main;
+    const all = barTimes(count.score, count.map, every, { form: count.form, duration: state.buffer.duration, on: count === main ? null : { score: parsed, map, points: count.points } });
     const near = Math.max(0.05, Math.min(0.25, (map.qToTime(parsed.totalQ) - map.qToTime(0)) / parsed.totalQ / 2)); // half a beat
     const times = all.filter((t) => !state.markers.some((m) => Math.abs(m - t) < near)); // (that bar has one already)
     $('#everyCustom').value = String(every);
@@ -1778,6 +1782,12 @@ function tBarAtQ(q) {
   const i = k * n + barAtQ(P, q - k * P.totalQ);
   return i < tBarCount() ? i : -1;
 }
+// q, or the start of the bar it is a hair away from (times are kept to the
+// millisecond, and a hair before a bar is drawn at the end of the one before it).
+function onBar(q) {
+  const i = q > -0.02 ? tBarAtQ(Math.max(0, q + 0.02)) : -1, at = i >= 0 ? tBar(i).startQ : NaN;
+  return Math.abs(q - at) < 0.02 ? at : q;
+}
 const multiChorus = () => tBarCount() > state.score.parsed.bars.length;
 
 // ---------- markers and the loop, shown on the sheet music ----------
@@ -1785,7 +1795,7 @@ const multiChorus = () => tBarCount() > state.score.parsed.bars.length;
 function scoreSpot(t) {
   const sc = state.score;
   if (!sc?.map) return null;
-  const q = sc.map.timeToQ(t);
+  const q = onBar(sc.map.timeToQ(t));
   if (q < -1e-6) return null;
   const i = tBarAtQ(Math.max(0, q));
   if (i < 0) return null;
@@ -1808,7 +1818,7 @@ function refreshScoreMarks(force = false) {
   });
   const spans = [];
   if (loop && sc.map) {
-    const qs = sc.map.timeToQ(loop.start), qe = sc.map.timeToQ(loop.end);
+    const qs = onBar(sc.map.timeToQ(loop.start)), qe = onBar(sc.map.timeToQ(loop.end));
     let i = tBarAtQ(Math.max(0, qs));
     for (let guard = 0; i >= 0 && i < tBarCount() && guard < 2000; i++, guard++) {
       const b = tBar(i);
@@ -2099,7 +2109,7 @@ function updateScoreCursor(pos, jump = false) {
   if (!sc || !scoreView?.ready) return;
   let cur = null, q = 0;
   if (sc.map) {
-    q = sc.map.timeToQ(pos);
+    q = onBar(sc.map.timeToQ(pos));
     const i = q >= -1e-6 ? tBarAtQ(Math.max(0, q)) : -1;
     if (i >= 0) cur = tBar(i);
   }

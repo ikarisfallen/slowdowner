@@ -97,7 +97,7 @@ export function drawGrid(bars, lenQ, { a, b, per, width, zoom, c, first = 0 }) {
         if (bar.time && m === 0) out.push(...bar.time.map((t, k) => T(GUTTER / 2 - 1, y + H / 2 - 1 + k * 15, 15, t, 'text-anchor="middle"')));
         else out.push(T(GUTTER - 5, y + H / 2 + 4, 11, bar.label, 'class="dim" text-anchor="end"'));
       } else if (bar.time) out.push(T(tx, y - 5, 11, bar.time.join('/')));
-      line.geo.set(m, { x0, x1, pts: [[0, X(0)], [len, x1]], lenQ: len, q0: line.lenQ });
+      line.geo.set(m, { x0, x1, pts: [[0, X(0)], [len, x1]], lx: [[0, X(0) - 3], [len, x1]], lenQ: len, q0: line.lenQ });
       line.lenQ += len;
     });
     lines.push(line);

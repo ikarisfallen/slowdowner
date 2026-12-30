@@ -120,16 +120,18 @@ export class ScoreView {
         down.dragging = true;
         down.lastY = e.clientY;
         try { host.setPointerCapture(e.pointerId); } catch {}
+        host.classList.add('dragging'); // (the hand, until it is let go)
       }
       if (down.dragging) {
         this.scrollBy(e.clientY - down.lastY);
         down.lastY = e.clientY;
       }
     });
+    const drop = () => { down = null; host.classList.remove('dragging'); };
     host.addEventListener('pointerup', (e) => {
       if (!down) return;
       const moved = down.dragging || Math.abs(e.clientX - down.x) > 8 || Math.abs(e.clientY - down.y) > 8;
-      down = null;
+      drop();
       if (moved) return;
       const s = [...this.slots.values()].find((t) => t.el.contains(e.target));
       if (!s) return;
@@ -137,7 +139,8 @@ export class ScoreView {
       const hit = this._barAtX(s.line, e.clientX - r.left);
       if (hit) this.onTap?.(hit);
     });
-    host.addEventListener('pointercancel', () => (down = null));
+    host.addEventListener('pointercancel', drop);
+    host.addEventListener('lostpointercapture', drop);
     // the mouse wheel / trackpad
     host.addEventListener('wheel', (e) => {
       if (!this._anchor || Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
@@ -341,12 +344,14 @@ export class ScoreView {
     }
   }
 
-  // Bar m's left / right edges and where its notes sit, in px.
+  // Bar m's left / right edges and where its notes sit, in px. pts: the middle of
+  // each note's head; lx: just left of the note (and its accidental), where a line
+  // that stands for that moment goes.
   _barGeo(gm, m, ox, unit) {
     const ps = gm.PositionAndShape;
     const x0 = ox + ps.AbsolutePosition.x * unit, x1 = x0 + ps.Size.width * unit;
     const len = this.lenQ?.[m] ?? 4;
-    const pts = [], byQ = new Map();
+    const pts = [], byQ = new Map(), left = new Map(), z = this.osmd.zoom;
     // a bar holding just a (centred) whole-bar rest: run the cursor evenly
     // from the bar's start instead of jumping to the middle
     const entries = gm.staffEntries || [];
@@ -356,12 +361,17 @@ export class ScoreView {
       const q = se.relInMeasureTimestamp.RealValue * 4;
       const x = ox + se.PositionAndShape.AbsolutePosition.x * unit;
       if (!byQ.has(q) || x < byQ.get(q)) byQ.set(q, x);
+      for (const { vfStaveNote: v } of se.graphicalVoiceEntries || []) {
+        const l = v ? ox + (v.getAbsoluteX() - (v.getMetrics().modLeftPx || 0)) * z - 3 : NaN;
+        if (l < x && !(l >= left.get(q))) left.set(q, l);
+      }
     }
     const start = x0 + (gm.beginInstructionsWidth || 0) * unit;
     if (!byQ.has(0)) pts.push([0, start]);
     for (const [q, x] of [...byQ].sort((p, r) => p[0] - r[0])) if (q < len) pts.push([q, x]);
     pts.push([len, x1]);
-    return { x0, x1, pts, lenQ: len };
+    const lx = pts.map(([q, x], k) => [q, k === pts.length - 1 ? x : Math.max(k ? pts[k - 1][1] : x0 + 1, left.get(q) ?? x)]);
+    return { x0, x1, pts, lx, lenQ: len };
   }
 
   // Chord degree labels for each line: under each note, in a row below the
@@ -632,10 +642,10 @@ export class ScoreView {
 
   // ---- what's drawn on top ----
 
-  _x(line, m, q) {
+  _x(line, m, q, pts = 'pts') {
     const g = line?.geo.get(m);
     if (!g) return null;
-    const P = g.pts;
+    const P = g[pts];
     if (q <= P[0][0]) return P[0][1];
     for (let k = 1; k < P.length; k++) {
       if (q <= P[k][0]) {
@@ -644,6 +654,10 @@ export class ScoreView {
       }
     }
     return P[P.length - 1][1];
+  }
+  // where a line for q quarter notes into bar m goes: just left of the note there
+  _lineX(line, m, q) {
+    return this._x(line, m, q, 'lx');
   }
   // x of q quarter notes into bar m, a bar's very start / end at its edges
   _edgeX(line, m, q) {
@@ -684,8 +698,9 @@ export class ScoreView {
   }
   _paintLoop(s) {
     const L = s.line;
-    s.loop.innerHTML = (this._loopSpans || []).map(({ m, q0, q1 }) => {
-      const x0 = this._edgeX(L, m, q0), x1 = this._edgeX(L, m, q1);
+    s.loop.innerHTML = (this._loopSpans || []).map(({ m, q0, q1 }, k) => {
+      const x0 = k ? this._edgeX(L, m, q0) : this._lineX(L, m, q0), // (the loop begins where its marker is)
+        x1 = this._edgeX(L, m, q1);
       const top = L.top - L.pad, h = L.bottom - L.top + 2 * L.pad;
       return x0 != null && x1 > x0 ? `<i class="score-loop" style="left:${x0.toFixed(1)}px;width:${(x1 - x0).toFixed(1)}px;top:${top.toFixed(1)}px;height:${h.toFixed(1)}px"></i>` : '';
     }).join('');
@@ -701,7 +716,7 @@ export class ScoreView {
     const L = s.line;
     const top = L.top - L.pad, tagY = L.degY + (L.degStack ? L.degStack * 12 + 3 : 0) + (this._grades ? GRADES_H : 0), h = tagY - top;
     s.marks.innerHTML = (this._marks || []).map(({ m, q, color, label }) => {
-      const x = this._edgeX(L, m, q);
+      const x = this._lineX(L, m, q);
       return x == null ? '' : `<i class="score-mark" style="left:${x.toFixed(1)}px;top:${top.toFixed(1)}px;height:${h.toFixed(1)}px;--c:${color}"><b style="top:${h.toFixed(1)}px">${label}</b></i>`;
     }).join('');
   }
@@ -777,7 +792,7 @@ export class ScoreView {
   }
   _placeCursor() {
     const s = this._cur && [...this.slots.values()].find((t) => t.line.geo.has(this._cur.m));
-    const x = s ? this._x(s.line, this._cur.m, this._cur.q) : null;
+    const x = s ? this._lineX(s.line, this._cur.m, this._cur.q) : null;
     if (x == null) { this.cursor.classList.add('hidden'); return; }
     const L = s.line;
     if (this.cursor.parentNode !== s.overlay) s.overlay.append(this.cursor);

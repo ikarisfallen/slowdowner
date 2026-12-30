@@ -504,13 +504,28 @@ export function makeSyncMap(points, secPerQ = 0.5) {
 // The song times of every `every`th bar, counted from the first full bar of each
 // chorus (so every chorus begins with one), and of the end of the last chorus.
 // form: the chart goes on, chorus after chorus, to the end of the recording.
-export function barTimes(score, map, every, { form = false, duration = Infinity } = {}) {
+// on: { score, map, points }: the bars are the chart's (`score`, lined up by
+// `points`), but their times are those of another sheet, whose own bars they are
+// matched to: the notes written for this recording say where each bar really is,
+// a chart only where it was tapped in.
+export function barTimes(score, map, every, { form = false, duration = Infinity, on = null } = {}) {
   const B = score.bars, out = [], first = B.length > 1 && B[0].lenQ < B[1].lenQ - 1e-6 ? 1 : 0; // (a pickup bar)
+  // The other sheet's bar line for the chart's q: as far from the nearest lined-up
+  // point there as in the chart (to the nearest bar, so a pickup beat doesn't add up).
+  const starts = on && [...on.score.bars.map((b) => b.startQ), on.score.totalQ], near = (l, v) => l.reduce((a, x) => (Math.abs(x - v) < Math.abs(a - v) ? x : a));
+  const pins = on && on.points.map((p) => ({ q: p.q, dq: near(starts, on.map.timeToQ(p.t)) - p.q }));
+  const there = (q) => q + pins.reduce((a, p) => (Math.abs(p.q - q) < Math.abs(a.q - q) ? p : a)).dq;
+  if (on) map = on.map;
   const add = (q) => {
+    if (on) {
+      const to = there(q);
+      if (to < -1e-6 || to > on.score.totalQ + 1e-6) return;
+      q = near(starts, to);
+    }
     const t = Math.round(map.qToTime(q) * 1000) / 1000;
     if (t > -0.05 && t < duration - 0.05) out.push(Math.max(0, t));
   };
-  const n = form && isFinite(duration) ? Math.max(1, Math.min(200, Math.ceil(map.timeToQ(duration) / score.totalQ - 1e-6))) : 1;
+  const n = form && isFinite(duration) ? Math.max(1, Math.min(200, Math.ceil((map.timeToQ(duration) - (on ? there(0) : 0)) / score.totalQ - 1e-6))) : 1;
   for (let k = 0; k < n; k++) for (let i = first; i < B.length; i += every) add(k * score.totalQ + B[i].startQ);
   add(n * score.totalQ);
   return out;
