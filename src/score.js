@@ -219,6 +219,31 @@ export function joinChorusMarks(text) {
   return new XMLSerializer().serializeToString(doc);
 }
 
+// What stands above the bars, taken out for the view to draw in a row of its own, clear of
+// the chord symbols: section marks, and the times in the recording that a transcription can
+// carry ("@1:23"). → { text, above: written bar → { mark, time } }
+export function takeAbove(text) {
+  const above = new Map();
+  if (!/<rehearsal|>\s*@\d+:\d\d\s*</.test(text)) return { text, above };
+  const doc = new DOMParser().parseFromString(text, 'application/xml');
+  for (const part of doc.querySelectorAll('part')) {
+    [...part.querySelectorAll(':scope > measure')].forEach((meas, m) => {
+      const put = (what, e) => {
+        const dir = e.closest('direction'), at = above.get(m) || {}, t = e.textContent.trim();
+        if (t && !at[what]?.split(' · ').includes(t)) at[what] = at[what] ? `${at[what]} · ${t}` : t;
+        above.set(m, at);
+        const type = e.parentElement;
+        e.remove();
+        if (!type.children.length) type.remove();
+        if (!dir.querySelector('direction-type')) dir.remove();
+      };
+      for (const r of meas.querySelectorAll('direction > direction-type > rehearsal')) put('mark', r);
+      for (const w of meas.querySelectorAll('direction > direction-type > words')) if (/^@\d+:\d\d$/.test(w.textContent.trim())) put('time', w);
+    });
+  }
+  return { text: new XMLSerializer().serializeToString(doc), above };
+}
+
 // ---- the empty form ------------------------------------------------------------
 // The same score with its notes taken out: the same bars, repeats, endings,
 // rehearsal marks and chord symbols (each at its beat, held there by invisible

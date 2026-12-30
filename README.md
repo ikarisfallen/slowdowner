@@ -36,10 +36,14 @@ Slowdowner or Music Speed Changer.
   chords, head, basslines, solos. The project refers to the one you pick: change it in the songbook
   (in MuseScore, say) and the project shows the change. A sheet with only chords is drawn as a grid of
   even bars, up to 16 to a line, with its own bars-per-line setting.
+- **Lines that stay in step**: every line of the sheet music starts on a multiple of *Bars per line*. Where the
+  bars are too crowded for that, that stretch is halved, and the next line is in step again.
+- **Count-in**: with a loop on, four beats before the first time through and before every repeat.
 - **Notes written from the sound** (on a computer): *Transcribe* next to the sheet music takes one stem
   (the bass, or another that plays one note at a time), writes down its notes with the project's chords
   and sync points, and lets you correct them. *Save to project* keeps them beside the chords; the
   buttons over the music switch between the two, on the phone too.
+  *Time in the recording* (Parameters, Notation) writes a small `@1:23` above every so many bars.
 
 ## Sound engine
 
@@ -139,4 +143,4 @@ Scopes are `drive.readonly` (to see files you put there yourself, and the songbo
 
 - `public/demo.wav` is a test tone used by a dev-only loader; safe to delete.
 - Possible additions: waveform zoom for tight loops, loop-count / auto-speed-up
-  drills, count-in, EQ, per-section pitch, cloud sync of the library.
+  drills, per-section pitch, cloud sync of the library.

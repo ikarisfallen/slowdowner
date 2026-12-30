@@ -117,6 +117,9 @@
         hint: 'Each note\u2019s scale degree relative to the chord symbol (1, ♭3, 5, ♭7, 9 …), in the piano roll, the sheet and the export.' },
     ] },
     { group: 'Notation', items: [
+      { key: 'timeEvery', label: 'Time in the recording', min: 0, max: 32, step: 1, def: 0,
+        fmt: v => (v ? 'every ' + (v === 1 ? 'bar' : v + ' bars') : 'off'),
+        hint: 'Writes a small @1:23 above every so many bars, in the score and the export: how far into the audio file that bar starts. Counted from the start of each chorus. 0 = off.' },
       { key: 'writeKeySig', label: 'Write a key signature', type: 'check', def: false,
         hint: 'Off (default): the score is written in C with no key signature, and every sharp or flat is written on the note, bar by bar. The key below still decides spelling (B♭ rather than A♯ in a flat key).' },
       { key: 'keyFifths', label: 'Key (spelling / signature)', type: 'select', def: 'auto', options: [['auto', 'Auto']].concat(
@@ -1122,7 +1125,7 @@
     }
     const title = p.title || (PROJECT && PROJECT.name) || (chart && chart.title) || state.fileName.replace(/\.[^.]+$/, '').replace(/_bass_split.*$/i, '');
     state.xmlParams = Object.assign({}, p, { keyFifths, showChords: p.showChords && !!chart, showMarks: p.showMarks && !!chart, showChorus: p.showChorus && !!chart, showDegrees: p.showDegrees && !!chart });
-    state.xmlMeta = { title, bpm, instrument: p.instrument };
+    state.xmlMeta = { title, bpm, instrument: p.instrument, times: timeLabels(score, p) };
     state.xml = NT.toMusicXML(score, state.xmlParams, state.xmlMeta);
     state.result = Object.assign(tr, { score, bpm, place, chartInfo, chartStartBar, fit, beats: b, swingPos: p.swingPos });
     state.keyFifths = keyFifths;
@@ -1136,6 +1139,21 @@
       ['Tuning', (tr.tuning * 100 >= 0 ? '+' : '') + Math.round(tr.tuning * 100) + '¢'],
       ['Key', keyName(keyFifths)]].concat(chart ? [['Chord fit', Math.round(fit * 100) + '%']] : []).concat([['Analysis', Math.round(performance.now() - t0) + ' ms']]).map(([k, v]) => `<span><b>${k}</b> ${v}</span>`).join('');
     renderSheet();
+  }
+
+  // "@1:23" for every so many bars (params.timeEvery), counted from the bar each chorus
+  // starts in, also backwards over an intro: measure index -> text
+  function timeLabels(score, p) {
+    const out = {}, every = Math.round(p.timeEvery) || 0;
+    if (every < 1) return out;
+    let from = Math.max(0, score.measures.findIndex(m => m.chorus));
+    for (let k = 0; k < score.measures.length; k++) {
+      if (score.measures[k].chorus) from = k;
+      if ((k - from) % every) continue;
+      const t = score.beatMap.beatToTime(score.barStartBeat + k * score.bpb) - p.timingOffsetMs / 1000 + 1e-3;
+      if (t >= 0) out[k] = '@' + Math.floor(t / 60) + ':' + String(Math.floor(t % 60)).padStart(2, '0'); // (as a player shows it)
+    }
+    return out;
   }
 
   // ---- sheet music (OpenSheetMusicDisplay), drawn in chunks of a few bars ----------
@@ -1232,6 +1250,7 @@
     }
   }
 
+  let SKY_DIST = 1; // (the library's own distance between lines)
   function newOsmd(div, first) {
     div.innerHTML = '';
     const o = new opensheetmusicdisplay.OpenSheetMusicDisplay(div, {
@@ -1243,12 +1262,36 @@
     // 4 bars per line (two full lines per chunk) and tight page margins so the
     // chunks read as one continuous sheet
     const R = o.EngravingRules;
+    SKY_DIST = R.MinSkyBottomDistBetweenSystems;
     R.RenderXMeasuresPerLineAkaSystem = 4;
     R.StretchLastSystemLine = true;
     R.PageBottomMargin = 1;
     R.LyricsHeight = 1.4; // chord-degree numbers are drawn as small lyrics
     if (!first) R.PageTopMargin = 1;
     return o;
+  }
+
+  // The times in the recording, in a small row above each line (OSMD would put them
+  // on top of the chords): times = [[bar in the chunk, "@1:23"]].
+  function drawTimes(c, times) {
+    const svg = c.div.querySelector('svg'), G = c.osmd.GraphicSheet;
+    if (!svg || !times.length || !G) return;
+    const unit = 10 * (c.osmd.zoom || 1);
+    for (const page of G.MusicPages) for (const sys of page.MusicSystems) {
+      const ps = sys.PositionAndShape, bars = sys.GraphicalMeasures.map(col => (col || [])[0]).filter(Boolean);
+      let y = (ps.AbsolutePosition.y + ps.BorderMarginTop) * unit;
+      for (const g of bars) if (g.parentSourceMeasure.rehearsalExpression && g.stave) y = Math.min(y, g.stave.getYForTopText(3) * (c.osmd.zoom || 1) - 3);
+      for (const [k, text] of times) {
+        const g = G.MeasureList[k] && G.MeasureList[k][0];
+        if (!g || !bars.includes(g)) continue;
+        const t = document.createElementNS('http://www.w3.org/2000/svg', 'text');
+        t.textContent = text;
+        t.setAttribute('class', 'bar-time');
+        t.setAttribute('x', (g.PositionAndShape.AbsolutePosition.x * unit).toFixed(1));
+        t.setAttribute('y', (y - 3).toFixed(1));
+        svg.appendChild(t);
+      }
+    }
   }
 
   async function renderSheet(force = false) {
@@ -1262,8 +1305,10 @@
     const n = sc.measures.length;
     const want = [];
     for (let from = 0; from < n; from += CHUNK_BARS) {
-      const to = Math.min(n, from + CHUNK_BARS);
-      want.push({ from, to, xml: NT.toMusicXML(sc, state.xmlParams, state.xmlMeta, { from, to }) });
+      const to = Math.min(n, from + CHUNK_BARS), times = [];
+      for (let k = from; k < to; k++) if (state.xmlMeta.times[k]) times.push([k - from, state.xmlMeta.times[k]]);
+      const xml = NT.toMusicXML(sc, state.xmlParams, state.xmlMeta, { from, to });
+      want.push({ from, to, times, xml, key: xml + JSON.stringify(times) });
     }
     if (!chunks.length) sheetEl.innerHTML = '';
     while (chunks.length > want.length) chunks.pop().div.remove();
@@ -1281,14 +1326,18 @@
       c.from = w.from;
       c.to = w.to;
       c.stamps = chunkStamps(sc, w.from, w.to);
-      if (!force && c.xml === w.xml) continue;
+      if (!force && c.xml === w.key) continue;
       try {
         if (!c.osmd) c.osmd = newOsmd(c.div, i === 0);
         c.xml = null;
         await c.osmd.load(w.xml);
         if (gen !== renderGen) return;
+        const R = c.osmd.EngravingRules;
+        R.MinSkyBottomDistBetweenSystems = w.times.length ? 4 : SKY_DIST;
+        if (i) R.PageTopMargin = w.times.length ? 3 : 1;
         c.osmd.render();
-        c.xml = w.xml;
+        drawTimes(c, w.times);
+        c.xml = w.key;
         if (i === activeChunk) activeChunk = -1; // its cursor was reset by the redraw
       } catch (err) {
         console.error(err);

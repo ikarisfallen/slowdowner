@@ -676,6 +676,9 @@
           L.push('      ' + prevChord.xml); // restate the chord carried into this chunk
         }
       }
+      if (!range && meta.times && meta.times[mi]) { // where this bar is in the recording (the preview draws it itself)
+        L.push(`      <direction placement="above"><direction-type><words font-size="8">${esc(meta.times[mi])}</words></direction-type></direction>`);
+      }
       const accState = new Map(); // "step+octave" -> alter currently in force
       const mChords = p.showChords ? meas.chords : [];
       const mMarks = p.showMarks ? meas.marks : [];

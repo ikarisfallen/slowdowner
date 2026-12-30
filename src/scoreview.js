@@ -13,8 +13,8 @@
 // Lines hold a set number of bars (barsPerLine, so 4-bar phrases line up)
 // stretched to the full width. OSMD draws a batch of lines at a time (one
 // "chunk", much cheaper than a line at a time), and each line is cut out of
-// that drawing. A crowded bar (say the first, with its time signature and
-// tempo) can get a line of its own.
+// that drawing. Bars too crowded for that share out their lines evenly, and the
+// next line is in step again (planLines).
 // A sheet of nothing but chords is drawn as a grid of even bars instead (chordgrid.js).
 //
 // Positions inside a written bar are quarter notes from its start; the cursor
@@ -24,7 +24,7 @@
 import { readGrid, drawGrid } from './chordgrid.js';
 
 const GRADES_H = 15; // room for the row of grades (timing)
-const MARK_LIFT = 26; // how far up section letters go, clear of the chord symbols
+const ABOVE_H = 17; // room for the row of section marks and times in the recording ("@1:23")
 const LINES_PER_CHUNK = 8;
 const KEEP_CHUNKS = 6;
 const SHOWN_LINES = 2.5;
@@ -33,7 +33,57 @@ const GLIDE_MS = 160; // how quickly the scrolling catches up (smoothing)
 const MANUAL_HOLD_MS = 3000; // after scrolling by hand, how long before following the cursor again
 
 let osmdLib = null;
-const loadLib = () => (osmdLib ??= import('opensheetmusicdisplay'));
+const loadLib = () => (osmdLib ??= import('opensheetmusicdisplay').then((lib) => { planLines(lib); return lib; }));
+
+// Which bars go on which line. OSMD breaks a line as soon as the bars' least widths
+// (generous, with room for their chord symbols) add up to more than it holds, and
+// counts on from there, so that one crowded bar puts all the lines after it out of
+// step. Here every group of barsPerLine bars starts a new line; a group that doesn't
+// fit, also with its bars closer together, is halved (and halved again), and so is one
+// whose chord symbols turned out to touch (see _engrave).
+const TIGHTEST = 0.7; // how close: a part of OSMD's least width
+// widths: each bar's least width; per: bars a line; room(a, n): what a line of bars a … a + n - 1
+// has for them; touching: the lines ("a:n") known not to do
+export function lineCounts(widths, per, room, pickup = 0, touching = new Set()) {
+  const out = [];
+  const split = (a, n) => {
+    let w = 0;
+    for (let i = a; i < a + n; i++) w += widths[i];
+    if (n === 1 || (w * TIGHTEST <= room(a, n) && !touching.has(`${a}:${n}`))) { out.push(n); return; }
+    const h = Math.ceil(n / 2);
+    split(a, h);
+    split(a + h, n - h);
+  };
+  for (let a = 0; a < widths.length;) {
+    const n = Math.min(widths.length - a, per + (a ? 0 : pickup));
+    split(a, n);
+    a += n;
+  }
+  return out;
+}
+function planLines(lib) {
+  const P = lib.MusicSystemBuilder?.prototype;
+  if (!P?.buildMusicSystems || !P.getFullPageSystemWidth) return;
+  const build = P.buildMusicSystems, width = P.getFullPageSystemWidth;
+  P.buildMusicSystems = function () {
+    const R = this.rules, per = R.RenderXMeasuresPerLineAkaSystem;
+    if (!R.PlannedLines || !per) return build.call(this); // (another score's: as ever)
+    const bars = this.measureList.filter((m) => m?.[0]), W = width.call(this);
+    // (beside the notes: the clef, with the time signature on the first line, and the edges of the bars)
+    const room = (a, n) => W - 5 - (a ? 0 : 3) - n * 0.6;
+    const plan = lineCounts(bars.map((m) => m[0].minimumStaffEntriesWidth || 0), per, room, R.PlannedPickup || 0, R.PlannedLines);
+    this._planned = true; // (never break anywhere else)
+    Object.defineProperty(R, 'RenderXMeasuresPerLineAkaSystem', { configurable: true, enumerable: true, get: () => plan[this.musicSystems.length - 1] || per });
+    try { return build.call(this); } finally {
+      Object.defineProperty(R, 'RenderXMeasuresPerLineAkaSystem', { configurable: true, enumerable: true, writable: true, value: per });
+    }
+  };
+  P.getFullPageSystemWidth = function () { // (asked first for where to break, then for the lines themselves)
+    const w = this._planned ? Infinity : width.call(this);
+    this._planned = false;
+    return w;
+  };
+}
 
 const el = (tag, cls) => { const e = document.createElement(tag); if (cls) e.className = cls; return e; };
 
@@ -114,9 +164,10 @@ export class ScoreView {
 
   // Load the score. lenQ: each written bar's length in quarter notes.
   // Resolves false when cleared (or loaded again) before it finished.
-  // grid: it has only chords.
-  async load(xmlText, lenQ, { grid = false } = {}) {
+  // grid: it has only chords. above: written bar → { mark, time }, drawn over it.
+  async load(xmlText, lenQ, { grid = false, above = null } = {}) {
     const token = ++this._token;
+    this.above = above?.size ? above : null;
     this.grid = null;
     if (grid) {
       this.work.innerHTML = '';
@@ -145,8 +196,7 @@ export class ScoreView {
     });
     osmd.setLogLevel('error');
     const R = osmd.EngravingRules;
-    R.RehearsalMarkYOffset = MARK_LIFT;
-    R.MinSkyBottomDistBetweenSystems = 5; // (room for them between the lines)
+    R.MinSkyBottomDistBetweenSystems = 5; // (room for the row above each line)
     R.PageTopMargin = 4; // (cut off again: see y0)
     R.PageBottomMargin = 1;
     R.PageLeftMargin = 1;
@@ -209,6 +259,7 @@ export class ScoreView {
     this.work.style.width = `${this._w}px`;
     osmd.zoom = this.layout.zoom;
     R.RenderXMeasuresPerLineAkaSystem = this.layout.barsPerLine;
+    R.PlannedPickup = this.implicit && a === 0 ? 1 : 0;
     R.StretchLastSystemLine = b < this.count - 1; // (the piece's last line keeps its natural width)
     R.MinMeasureToDrawIndex = a;
     R.MaxMeasureToDrawIndex = b;
@@ -216,7 +267,7 @@ export class ScoreView {
     R.MaxMeasureToDrawNumber = this.implicit ? b : b + 1;
     // (not laid out yet: nothing to draw; a width arriving lays it out again)
     if (!this._w) return { c, svg: null, lines: [] };
-    osmd.render();
+    this._engrave();
     const svg = this.work.querySelector('svg');
     if (!svg) return { c, svg: null, lines: [] };
     const unit = 10 * osmd.zoom;
@@ -229,10 +280,7 @@ export class ScoreView {
     const lines = systems.map((sys, k) => {
       const ps = sys.PositionAndShape, sy = ps.AbsolutePosition.y;
       let y0 = oy + (sy + ps.BorderMarginTop) * unit - 2;
-      // (a section letter's box isn't in the measured height)
-      for (const col of sys.GraphicalMeasures) for (const g of col || []) {
-        if (g?.parentSourceMeasure?.rehearsalExpression && g.stave) y0 = Math.min(y0, oy + (g.stave.getYForTopText(3) - MARK_LIFT) * osmd.zoom - 3);
-      }
+      if (this.above && sys.GraphicalMeasures.some((col) => this.above.has(index.get((col || []).find(Boolean))))) y0 -= ABOVE_H;
       const bottom = oy + (sy + ps.BorderMarginBottom) * unit;
       const line = { c, k, key: `${c}:${k}`, y0, h: bottom - y0 + 2, geo: new Map(), a: Infinity, b: -Infinity, lenQ: 0 };
       // the staves (top line of the first to bottom line of the last): what
@@ -263,6 +311,26 @@ export class ScoreView {
     if (this._degInfo) this._degrees(lines, systems, index, ox, unit);
     this._finish(lines, SHOWN_LINES);
     return { c, svg: svg.cloneNode(true), lines };
+  }
+  // Draw the chunk, again while there are lines whose words touch.
+  _engrave() {
+    const osmd = this.osmd, touching = (osmd.EngravingRules.PlannedLines = new Set());
+    for (let again = 0; again < 4; again++) {
+      osmd.render();
+      const svg = this.work.querySelector('svg'), GS = osmd.GraphicSheet, unit = 10 * osmd.zoom, had = touching.size;
+      if (!svg) return;
+      const top = svg.getBoundingClientRect().top;
+      const words = [...svg.querySelectorAll('text')].map((t) => t.getBoundingClientRect()).filter((r) => r.width > 0).sort((p, q) => p.left - q.left);
+      let first = 0;
+      for (const sys of GS.MusicPages[0]?.MusicSystems || []) {
+        const ps = sys.PositionAndShape, y0 = top + (ps.AbsolutePosition.y + ps.BorderMarginTop) * unit, y1 = top + (ps.AbsolutePosition.y + ps.BorderMarginBottom) * unit;
+        const n = sys.GraphicalMeasures.length, here = words.filter((r) => (r.top + r.bottom) / 2 > y0 && (r.top + r.bottom) / 2 < y1);
+        const hit = here.some((p, i) => here.slice(i + 1).some((q) => q.left < p.right - 1 && Math.min(p.bottom, q.bottom) - Math.max(p.top, q.top) > 4));
+        if (hit && n > 1) touching.add(`${first}:${n}`);
+        first += n;
+      }
+      if (touching.size === had) return;
+    }
   }
   _finish(lines, shown) {
     for (const l of lines) l.H = Math.ceil(l.h + this._below(l) + 4); // (its own height, with what's under it)
@@ -520,6 +588,14 @@ export class ScoreView {
   _slot(line) {
     const s = { el: el('div', 'score-line'), clip: el('div', 'score-clip'), overlay: el('div', 'score-overlay'), line };
     s.loop = el('div'); s.marks = el('div'); s.pins = el('div'); s.degs = el('div'); s.grades = el('div');
+    for (const [m, g] of line.geo) {
+      const up = this.above?.get(m);
+      if (!up) continue;
+      const t = el('div', 'score-above');
+      for (const what of ['mark', 'time']) if (up[what]) { const e = el('span', `score-${what}text`); e.textContent = up[what]; t.append(e); }
+      t.style.left = `${g.x0.toFixed(1)}px`;
+      s.overlay.append(t);
+    }
     s.overlay.append(s.loop, s.marks, s.pins, s.degs, s.grades);
     s.el.append(s.clip, s.overlay);
     s.el.style.height = `${line.H}px`;

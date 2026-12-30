@@ -3,7 +3,7 @@ import { createMultiEngine } from './engines/multi.js';
 import { initDiag, diagEngineConfig, diagLatency, diagSingleStem, diagWatchContext, diagBackgroundLight, diagBackgroundConfig, diagBlendWhileLocked, diagBlendMode, diagNote } from './diag.js';
 import { DEFAULT_CONFIG, BACKGROUND_CONFIG, BLEND_CONFIG, BLEND_SLOW_BELOW } from './engines/signalsmith.js';
 import { Waveform, computePeaks, markerColor } from './waveform.js';
-import { scoreText, parseScore, barAtQ, makeSyncMap, barTimes, withSyncPoint, chordAt, degreeLabel, formOnlyXml, withoutDegreeText, joinChorusMarks } from './score.js';
+import { scoreText, parseScore, barAtQ, makeSyncMap, barTimes, withSyncPoint, chordAt, degreeLabel, formOnlyXml, withoutDegreeText, joinChorusMarks, takeAbove } from './score.js';
 import { ScoreView } from './scoreview.js';
 import { readGrid, drawGrid } from './chordgrid.js';
 import { createEqChain, EqGraph, normalizeEq, BUILTIN_PRESETS, EQ_TYPES, BAND_COLORS, hasGain, hasQ, cloneBands, defaultBands, F_MIN, F_MAX, Q_MIN, Q_MAX } from './eq.js';
@@ -333,7 +333,7 @@ function render() {
       <button class="btn rwbtn tbtn" id="rewind" title="Back 1 second">${ICON_REWIND}</button>
       <button class="btn tbtn" id="gradeRec" title="Record a take: counts in, then records you playing along" aria-label="Record a take">${ICON_RECORD}</button>
       <button class="playbtn-sm tbtn" id="playBtn" title="Play/pause (with your take, if there is one)" aria-label="Play/Pause">${ICON_PLAY}${ICON_PAUSE}</button>
-      <button class="btn tbtn" id="countIn" title="4-beat count-in each time the loop starts again" aria-label="4-beat count-in">${ICON_METRONOME}<span class="countin-beat mono hidden" id="countInBeat"></span></button>
+      <button class="btn tbtn" id="countIn" title="4-beat count-in when you play a loop, and each time it starts again" aria-label="4-beat count-in">${ICON_METRONOME}<span class="countin-beat mono hidden" id="countInBeat"></span></button>
     </div>
     <div class="transportrow markerrow">
       <button class="btn tbtn" id="prevMarker" title="Previous marker (,) — moves the loop when a marker loop is on">◀</button>
@@ -897,8 +897,8 @@ function applyEngineParams() {
 }
 
 // ---------- count-in ----------
-// Optional (on by default, per device): when the loop comes round, pause at
-// its end, click four beats at the music's tempo there (from the synced sheet
+// Optional (on by default, per device): with a loop on, Play counts in first (see
+// togglePlay), and when the loop comes round, pause at its end, click four beats at the music's tempo there (from the synced sheet
 // music, else its tempo marking, else 120 BPM; at the current speed), then
 // start the loop again on what would be beat 5. Only while the app is on
 // screen (in the background timers run late; the loop is seamless there).
@@ -938,6 +938,7 @@ function startCountIn(from = state.draftLoop?.start) {
   const ctx = state.audioCtx;
   if (from == null || !ctx || !state.engine) return;
   countIn.active = true;
+  countIn.from = from;
   state.engine.pause();
   grader.paused(ctx.currentTime);
   state.engine.seek(from);
@@ -1044,6 +1045,7 @@ async function togglePlay() {
   // a lead-in) plays from there and runs into the loop, which then repeats.
   let from = state.engine.getPosition(), moved = false;
   if (state.loopOn && state.draftLoop && from >= state.draftLoop.end) { from = state.draftLoop.start; moved = true; }
+  if (countInWanted()) { nowPlaying(); startCountIn(from); return; }
   if (moved || grader.hasTake) state.engine.seek(from); // (a take needs the exact spot)
   state.engine.play();
   grader.started(ctx.currentTime + 0.02, from); // (the engine starts 20 ms ahead)
@@ -1130,7 +1132,7 @@ function heardPosition() {
   // just after a jump: from there on (not the end of the loop, nor where it was before)
   if (jumped && now < jumped.until) return Math.max(jumped.pos, Math.min(t, jumped.pos + ((now - jumped.at) / 1000) * state.speed));
   const loop = state.loopOn ? state.draftLoop : null;
-  if (now < countIn.until) return loop ? Math.max(loop.start, t) : t; // (just after a count-in: the loop's start)
+  if (now < countIn.until) return loop ? Math.max(countIn.from, t) : t; // (just after a count-in: where it starts)
   if (loop && raw >= loop.start && t < loop.start && loop.end > loop.start) return Math.max(loop.start, loop.end - (loop.start - t));
   return t;
 }
@@ -1858,7 +1860,8 @@ async function ensureFormLoaded() {
   sc.formLoading = true;
   let ok = false;
   try {
-    ok = await ensureFormView().load(formOnlyXml(sc.text), sc.parsed.lens, { grid: chordsOnly });
+    const form = formOnlyXml(sc.text), shown = chordsOnly ? { text: form } : takeAbove(form);
+    ok = await ensureFormView().load(shown.text, sc.parsed.lens, { grid: chordsOnly, above: shown.above });
   } catch (e) {
     console.error('The empty form failed:', e);
   }
@@ -1992,7 +1995,9 @@ async function loadScore(song) {
     // (degrees the file carries itself make way for the app's own row)
     ensureScoreView().setDegrees(degreeInfo(parsed));
     scoreView.tempoMark = !id;
-    const ok = await scoreView.load(joinChorusMarks(parsed.chords.length ? withoutDegreeText(text) : text), parsed.lens, { grid: chordsOnly });
+    const full = joinChorusMarks(parsed.chords.length ? withoutDegreeText(text) : text);
+    const shown = chordsOnly ? { text: full } : takeAbove(full); // (the grid draws its own marks)
+    const ok = await scoreView.load(shown.text, parsed.lens, { grid: chordsOnly, above: shown.above });
     if (gen !== scoreGen || !ok) return;
     state.score = { parsed, map: null, text };
     showScoreMsg('');
@@ -3205,6 +3210,7 @@ if (import.meta.env.DEV) {
     buildManifest,
     applyManifest,
     db,
+    getScoreView: () => scoreView,
     grid: { parseScore, readGrid, drawGrid },
     async loadDemo() {
       return this.loadUrl('/demo.wav', 'Demo tone.wav');

@@ -201,3 +201,5 @@ body.dragging::after {
 .sel-layer { position: absolute; inset: 0; pointer-events: none; }
 .sel-layer i { position: absolute; border-radius: 50%; background: color-mix(in srgb, var(--roll-selected) 45%, transparent); box-shadow: 0 0 0 1.5px var(--roll-selected); }
 .sel-layer i.rest { border-radius: 4px; }
+/* where a bar is in the recording: "@1:23" */
+.sheet-chunk svg .bar-time { font: 11px system-ui, -apple-system, "Segoe UI", sans-serif; fill: #55606e; }

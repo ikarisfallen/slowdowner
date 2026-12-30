@@ -465,3 +465,7 @@ svg.chordgrid path, svg.chordgrid rect { stroke-width: 1.2; }
 .offnote { display: flex; align-items: center; gap: 10px; margin: 0 0 8px; padding: 6px 6px 6px 12px; border: 1px solid var(--line); border-radius: 10px; font-size: 13px; color: var(--muted); }
 .offnote span { flex: 1; min-width: 0; }
 .offnote.hidden { display: none; }
+/* the row above a line of the music: section marks, and where a bar is in the recording ("@1:23") */
+.score-above { position: absolute; top: 1px; display: flex; align-items: center; gap: 5px; height: 15px; white-space: nowrap; font: 11px/13px system-ui, -apple-system, "Segoe UI", sans-serif; }
+.score-marktext { padding: 0 4px; border: 1px solid currentColor; border-radius: 2px; font-weight: 700; color: var(--text); }
+.score-timetext { color: var(--muted); }
