@@ -122,7 +122,7 @@ async function openProject(song, stem) {
     toDrive.hidden = true;
     try {
       await projects.uploadPending();
-      await projects.readDrive(song.id);
+      if ((await projects.readDrive(song.id)).lost) await projects.uploadPending();
       await projects.saveProjects();
       const now = await db.getSong(song.id);
       if (now.sheetFiles?.[sheet.id]?.dirty) throw new Error('the upload didn’t go through');

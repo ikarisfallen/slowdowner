@@ -2583,6 +2583,7 @@ async function syncNow({ quiet = false } = {}) { // → whether it went well
       say(`Reading ${n} of ${of}: ${name}`, n / of);
       if (first && Date.now() - shown > 1000) { shown = Date.now(); renderSongList(); } // (those already here can be opened)
     }); // what the Drive folder holds
+    if (lib.lost) await uploadPending((name) => say(`Uploading ${name}…`)); // (sheet music that was binned there)
     await refreshMarkersFromDb();
     say('Bringing everything in line…', 1);
     const remote = await drive.readManifest();

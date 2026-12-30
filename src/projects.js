@@ -25,6 +25,8 @@
 //              was written over unread (jsonWrote: it wrote last; jsonPrev: the
 //              jsonBase before that), and puts its changes back.
 //   jsonNo     the app may not write there: settings go to the manifest
+//   scoreLost  the id of a chords file that was found gone from Drive (binned by
+//              hand): it goes up again from here
 import * as db from './db.js';
 import * as drive from './drive.js';
 import { sheetsOf, merge, keepFiles } from './sheets.js';
@@ -194,7 +196,7 @@ export async function applyEntries(entries) {
 // ---- reading Drive ----
 // Bring this device in line with what is in the Slowdowner folder. `openId`: the
 // song being played, never taken away. onStep(how many read, of how many, name).
-// → the listing (see drive.listLibrary)
+// → the listing (see drive.listLibrary); `lost`: there is sheet music to go up again
 export async function readDrive(openId, onStep = () => {}) {
   const lib = await drive.listLibrary();
   let songs = await db.getSongs();
@@ -231,6 +233,15 @@ export async function readDrive(openId, onStep = () => {}) {
     if (wrong && sheetsOf(now).some((s) => s.driveFileId === wrong)) {
       await db.patchSong(song.id, { settings: { ...now.settings, score: null }, scoreBlob: null, scoreAt: null, updatedAt: Date.now() });
       now = await db.getSong(song.id);
+    }
+    // Its sheet music binned in Drive by hand, though the project still uses it: this
+    // device's copy goes up again. (Remove, in the app, is how to be rid of it.)
+    const listed = new Set(p.scores.concat(lib.loose.scores).map((f) => f.id));
+    const gone = async (id) => !!id && !listed.has(id) && !(await drive.exists(id));
+    const chords = now.settings?.score?.driveFileId;
+    if (now.scoreBlob && await gone(chords)) { await db.patchSong(song.id, { scoreLost: chords }); lib.lost = true; }
+    for (const s of sheetsOf(now)) {
+      if (now.sheetFiles?.[s.id]?.blob && await gone(s.driveFileId)) { await db.patchSheetFile(song.id, s.id, { dirty: true }); lib.lost = true; }
     }
     // sheet music put in the folder by hand
     const scores = p.scores.filter((f) => !sheetsOf(now).some((s) => s.driveFileId === f.id));
@@ -305,7 +316,7 @@ export async function uploadPending(onSheet = () => {}, onFile = () => {}) {
     }
   };
   for (const s of await db.getSongs()) {
-    const sc = s.settings?.score, sheet = !!sc && !sc.driveFileId && !sc.bookId && !!s.scoreBlob;
+    const sc = s.settings?.score, sheet = !!sc && (!sc.driveFileId || sc.driveFileId === s.scoreLost) && !sc.bookId && !!s.scoreBlob;
     const notes = sheetsOf(s).filter((x) => s.sheetFiles?.[x.id]?.dirty);
     const waiting = s.tracks?.length ? s.tracks.some((t) => !t.driveFileId && t.blob) : !s.driveFileId && s.blob;
     if (!waiting && !sheet && !notes.length) continue;
@@ -333,6 +344,7 @@ export async function uploadPending(onSheet = () => {}, onFile = () => {}) {
       const { blob } = s.sheetFiles[x.id];
       await attempt(`the notes of ${s.name}`, async () => {
         let id = x.driveFileId, at = null;
+        if (id && !(await drive.exists(id))) id = null; // (in the bin, where Drive takes changes without a word: a new one, in the project's folder)
         if (id) {
           try { at = await drive.updateFile(id, blob, XML); } catch (e) { if (!/^Drive 40[34]/.test(e.message) || drive.isQuotaError(e)) throw e; id = null; } // (gone, or not the app's own)
         }
