@@ -1575,9 +1575,14 @@ async function addEveryBars() {
       const parsed = s.id === scoreId() && state.score ? state.score.parsed : parseScore(await scoreText(sheets.fileOf(song, s.id).blob));
       return { score: parsed, map: makeSyncMap(s.cfg.sync, 60 / (parsed.tempo || 120)), points: s.cfg.sync, form: !s.id && s.cfg.form !== false };
     };
-    const main = await read(from), chart = from.id ? linedUp(null) : null;
-    // (a transcription is one long pass: the chords, if they are lined up too, say where each chorus begins)
-    const count = chart ? await read(chart).catch(() => main) : main;
+    const main = await read(from), chart = from.id ? linedUp(null) : null, kept = from.id && !chart ? from.cfg.chart : null;
+    // (a transcription is one long pass: the chords, if they are lined up too, say where each chorus begins;
+    // with no chord sheet, those kept with the transcription)
+    const readKept = async () => {
+      const parsed = parseScore(await sheets.chartText(kept));
+      return { score: parsed, map: makeSyncMap(kept.sync, 60 / (kept.tempo || 120)), points: kept.sync, form: kept.form };
+    };
+    const count = chart ? await read(chart).catch(() => main) : kept?.sync.length ? await readKept().catch(() => main) : main;
     if (state.song !== song || !state.buffer) return;
     const { score: parsed, map } = main;
     const all = barTimes(count.score, count.map, every, { form: count.form, duration: state.buffer.duration, on: count === main ? null : { score: parsed, map, points: count.points } });
@@ -2490,12 +2495,24 @@ async function removeScore() {
     await loadScore(song);
     return;
   }
-  if (!confirm('Remove the sheet music from this song? Its sync points go too.')) return;
+  const notes = sheets.sheetsOf(song);
+  if (!confirm(`Remove “${cfg.name}” from this song? Its sync points go too.${notes.length ? ` The ${notes.map((s) => sheets.sheetName(s, s.id)).join(' and the ')} stays, with its chords.` : ''}`)) return;
+  // its chords go to the transcriptions that have none of their own yet
+  let settings = song.settings;
+  if (notes.some((s) => !s.chart)) {
+    try {
+      const blob = await ensureScoreBlob(song, null), chart = blob && await sheets.keepChart(blob, cfg);
+      if (!blob) throw new Error('it isn’t on this device yet: connect Google Drive');
+      if (chart) for (const s of notes) if (!s.chart) settings = sheets.patched(settings, s.id, { chart: { ...chart, fresh: true } });
+    } catch (e) {
+      if (!confirm(`Its chords couldn’t be kept for the transcription: ${e.message}.\n\nRemove it all the same? The transcription loses its chords when it is next saved from the transcriber.`)) return;
+    }
+  }
   if (cfg.driveFileId && drive.isConnected()) drive.deleteFile(cfg.driveFileId);
   await db.setScoreBlob(song.id, null);
-  await db.updateSongSettings(song.id, { score: null });
+  await db.updateSongSettings(song.id, { score: null, ...(settings.sheets ? { sheets: settings.sheets } : {}) });
   song.scoreBlob = null;
-  song.settings = { ...song.settings, score: null };
+  song.settings = { ...settings, score: null };
   schedulePush();
   await loadScore(song);
 }

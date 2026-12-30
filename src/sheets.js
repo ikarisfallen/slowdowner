@@ -4,7 +4,8 @@
 //                     a file of the project's own (driveFileId)
 //   settings.sheets   the notes written for this recording, one per stem that
 //                     was transcribed: [{ id, stem, name, ext, driveFileId, sync, form,
-//                     savedAt, work, at }]
+//                     savedAt, work, chart, at }]
+//                     (chart: the chords it was written with, see keepChart)
 //   settings.sheet    the id of the one on show (none: settings.score)
 //
 // `savedAt` changes with the file, `at` with anything about it. `work` is what
@@ -16,7 +17,7 @@
 // The files themselves are kept on the song record of each device: scoreBlob /
 // scoreAt, and sheetFiles[id] = { blob, at, dirty (to be uploaded) }.
 // Everywhere below, id null means settings.score.
-import { scoreText } from './score.js';
+import { scoreText, parseScore, formOnlyXml } from './score.js';
 
 export const sheetsOf = (song) => (song?.settings?.sheets || []).filter((s) => !s.gone);
 export function shownId(song) {
@@ -60,6 +61,27 @@ export function sheetName(cfg, id, notes = null) {
   const part = / - ((?:.+ )?(?:chords|head|bassline|solo))$/i.exec(cfg?.name || '')?.[1];
   return part ? part[0].toUpperCase() + part.slice(1) : notes === false ? 'Chords' : 'Added sheet';
 }
+
+// The chords a transcription was written with, kept with it, so that it needs no
+// other sheet: { name, xml (the chart without its notes, zipped), sync, form, tempo }.
+// `fresh`: handed over when the added sheet was taken away; the notes haven't been
+// saved with them yet. null: that file has no chords.
+export async function keepChart(blob, cfg) {
+  const text = await scoreText(blob), parsed = parseScore(text);
+  if (!parsed.chords.length) return null;
+  const zipped = await new Response(new Blob([formOnlyXml(text)]).stream().pipeThrough(new CompressionStream('gzip'))).arrayBuffer();
+  return { name: cfg.name, xml: btoa(Array.from(new Uint8Array(zipped), (b) => String.fromCharCode(b)).join('')), sync: cfg.sync || [], form: cfg.form !== false, tempo: parsed.tempo || null };
+}
+export async function chartText(chart) {
+  const bytes = Uint8Array.from(atob(chart.xml), (c) => c.charCodeAt(0));
+  return new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))).text();
+}
+export async function sameChart(a, b) {
+  if (!a || !b) return !a && !b;
+  const rest = (c) => JSON.stringify([c.sync.map((p) => [p.q, p.t]), c.form]);
+  return rest(a) === rest(b) && (a.xml === b.xml || (await chartText(a)) === (await chartText(b)));
+}
+
 export const sheetFileName = (song, name, ext) => `${song} (${name}).${ext === 'mxl' ? 'mxl' : 'musicxml'}`;
 export async function hasNotes(blob) {
   try { return blob ? /<pitch[\s>]/.test(await scoreText(blob)) : null; } catch { return null; }

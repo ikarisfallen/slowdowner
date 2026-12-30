@@ -42,7 +42,8 @@ Slowdowner or Music Speed Changer.
 - **Notes written from the sound** (on a computer): *Transcribe* next to the sheet music takes one stem
   (the bass, or another that plays one note at a time), writes down its notes with the project's chords
   and sync points, and lets you correct them. *Save to project* keeps them beside the chords; the
-  buttons over the music switch between the two, on the phone too.
+  buttons over the music switch between the two, on the phone too. A transcription keeps its own copy of the
+  chords and of where the form starts, so the added sheet can be removed afterwards.
   *Time in the recording* (Parameters, Notation) writes a small `@1:23` above every so many bars.
 
 ## Sound engine
@@ -101,7 +102,8 @@ Slowdowner/
   didn't upload itself need Google's leave to be moved; it is asked for that once and not kept.
 - Versions before projects only see loose files: open the new version on every device before making folders.
 - Transcriptions are files of their own in the folder, `<project> (Bass).musicxml`, one per stem
-  (`settings.sheets`; see `src/sheets.js`). project.json also holds the edits made by hand, so they can be
+  (`settings.sheets`; see `src/sheets.js`). project.json also holds the edits made by hand and the chords they
+  were written with (`chart`), so they can be
   taken up again on any computer. Two devices' transcriptions are merged one by one, never overwritten whole.
 - Deleting a project puts its folder in Drive's bin (30 days).
 

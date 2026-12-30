@@ -12,7 +12,7 @@ import SignalsmithStretch from 'signalsmith-stretch';
 import * as db from '../db.js';
 import * as drive from '../drive.js';
 import * as projects from '../projects.js';
-import { cfgOf, fileOf, sheetsOf, sheetName, sheetFileName } from '../sheets.js';
+import { cfgOf, fileOf, sheetsOf, sheetName, sheetFileName, keepChart, chartText, sameChart } from '../sheets.js';
 import { scoreText, parseScore, makeSyncMap } from '../score.js';
 
 window.opensheetmusicdisplay = osmd;
@@ -64,10 +64,25 @@ async function openProject(song, stem) {
   const work = draft && draft.at > (saved?.at || 0) ? draft : saved;
 
   // the chords, and where their bars are in the recording
-  const cfg = cfgOf(song, null), blob = fileOf(song, null).blob;
-  let parsed = null;
-  if (blob) try { parsed = parseScore(await scoreText(blob)); } catch (e) { console.warn('No chords:', e.message); }
+  // (the project's chord sheet; without one, those the notes were last saved with)
+  const kept = sheet?.chart || null, added = fileOf(song, null).blob;
+  let cfg = cfgOf(song, null), blob = added, chart = null, parsed = null;
+  if (added) try {
+    parsed = parseScore(await scoreText(added));
+    chart = await keepChart(added, cfg);
+  } catch (e) { console.warn('No chords:', e.message); }
+  if (!chart && kept) {
+    chart = { ...kept };
+    delete chart.fresh;
+    cfg = kept;
+    blob = new Blob([await chartText(kept)]);
+    parsed = parseScore(await blob.text());
+    parsed.tempo = kept.tempo;
+  }
   const sync = parsed && cfg?.sync?.length ? cfg.sync.slice().sort((a, b) => a.q - b.q) : null;
+  // chords the saved notes don't have yet: something to save, also with no note changed
+  let newChords = !!sheet && !!chart && (!!kept?.fresh || !(await sameChart(chart, kept)));
+  const idle = () => (newChords ? 'The chords are not saved with these notes yet' : '');
 
   document.title = $('#page-title').textContent = `${song.name} · ${sheetName(mine, stem)}`;
   $('#file-name').textContent = sync ? '' : parsed ? 'The chords aren’t lined up with the recording yet: this guesses where the bars are. Sync them in Slowdowner first for a better start.' : '';
@@ -88,8 +103,8 @@ async function openProject(song, stem) {
     timer = 0;
     const w = BT.app.work();
     const same = plain(w) === last;
-    save.disabled = same;
-    if (same) { if (draftAt) { draftAt = 0; await db.setSheetDraft(song.id, stem, null); note.textContent = ''; } return; }
+    save.disabled = same && !newChords;
+    if (same) { if (draftAt) { draftAt = 0; await db.setSheetDraft(song.id, stem, null); note.textContent = idle(); } return; }
     draftAt = Date.now();
     await db.setSheetDraft(song.id, stem, { ...w, at: draftAt });
     note.textContent = 'Changes not saved to the project yet';
@@ -112,8 +127,8 @@ async function openProject(song, stem) {
   });
   last = saved ? plain({ ...saved }) : '';
   if (work === saved && saved) last = plain(BT.app.work()); // (as opened: nothing to save)
-  save.disabled = !!saved && work === saved;
-  note.textContent = work !== saved ? 'Changes not saved to the project yet' : '';
+  save.disabled = !!saved && work === saved && !newChords;
+  note.textContent = work !== saved ? 'Changes not saved to the project yet' : idle();
 
   // ---- saving ----
   async function send() {
@@ -143,13 +158,14 @@ async function openProject(song, stem) {
         if (at !== file.at && !confirm('The notes in Google Drive were changed since they were last opened on this computer (in MuseScore, perhaps). Replace them with what is on this page?')) { save.disabled = false; return; }
       }
       const w = BT.app.work();
-      sheet = { id: id && was ? id : db.uid(), stem, name: mine.name, ext: 'musicxml', form: false, sync: out.sync, work: { ...w, at: Date.now() } };
+      sheet = { id: id && was ? id : db.uid(), stem, name: mine.name, ext: 'musicxml', form: false, sync: out.sync, ...(chart ? { chart } : {}), work: { ...w, at: Date.now() } };
       await db.saveSheet(song.id, sheet, new Blob([out.xml], { type: 'application/vnd.recordare.musicxml+xml' }));
       clearTimeout(timer);
       timer = 0;
       draftAt = 0;
       await db.setSheetDraft(song.id, stem, null);
       last = plain(w);
+      newChords = false;
     } catch (e) {
       console.error('Not saved:', e);
       note.textContent = `Not saved: ${e.message}`;
