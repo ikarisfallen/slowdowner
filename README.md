@@ -44,7 +44,7 @@ Slowdowner or Music Speed Changer.
   as it is; one from the songbook follows the changes made to it there.
 - **Lines that stay in step**: every line of the sheet music starts on a multiple of *Bars per line*. Where the
   bars are too crowded for that, that stretch is halved, and the next line is in step again.
-- **Count-in**: four beats when you press play and, with a loop on, before every repeat.
+- **Count-in**: four beats when you press play, when you go back to the start while playing, and before every repeat of a loop.
 - **Notes written from the sound** (on a computer): *Notate* next to the sheet music takes one stem (the
   bass, or another that plays one note at a time), writes down its notes with the project's chords and sync
   points, and lets you correct them. *Choruses* (without chords: *Bars*) picks what goes in the sheet: a new

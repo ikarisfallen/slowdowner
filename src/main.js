@@ -335,7 +335,7 @@ function render() {
       <button class="btn rwbtn tbtn" id="rewind" title="Back 1 second">${ICON_REWIND}</button>
       <button class="btn tbtn" id="gradeRec" title="Record a take: counts in, then records you playing along" aria-label="Record a take">${ICON_RECORD}</button>
       <button class="playbtn-sm tbtn" id="playBtn" title="Play/pause (with your take, if there is one)" aria-label="Play/Pause">${ICON_PLAY}${ICON_PAUSE}</button>
-      <button class="btn tbtn" id="countIn" title="4-beat count-in when you press play, and each time a loop starts again" aria-label="4-beat count-in">${ICON_METRONOME}<span class="countin-beat mono hidden" id="countInBeat"></span></button>
+      <button class="btn tbtn" id="countIn" title="4-beat count-in when you press play or go back to the start, and each time a loop starts again" aria-label="4-beat count-in">${ICON_METRONOME}<span class="countin-beat mono hidden" id="countInBeat"></span></button>
     </div>
     <div class="transportrow markerrow">
       <button class="btn tbtn" id="prevMarker" title="Previous marker (,) — moves the loop when a marker loop is on">◀</button>
@@ -900,7 +900,7 @@ function applyEngineParams() {
 }
 
 // ---------- count-in ----------
-// Optional (on by default, per device): Play counts in first (see togglePlay), and
+// Optional (on by default, per device): Play and ⏮ count in first (see togglePlay, goToStart), and
 // when a loop comes round, pause at its end, click four beats at the music's tempo there (from the synced sheet
 // music, else its tempo marking, else 120 BPM; at the current speed), then
 // start the loop again on what would be beat 5. Only while the app is on
@@ -2705,10 +2705,13 @@ async function refreshScoreFromDb() {
   }
 }
 
-// ⏮ / Home: the song, and the sheet music, back to the start.
+// ⏮ / Home: the song, and the sheet music, back to the start. Playing, it counts in
+// there again (if that's on).
 function goToStart() {
   if (!state.engine) return;
+  grader.interrupt('the playhead moved'); // (a recording ends here, and stops)
   jumpTo(0);
+  if (state.playing && countInWanted()) { cancelCountIn(); startCountIn(0); }
   if (state.score && !state.score.map && scoreView?.ready && !state.scoreSync) { // (not lined up: nothing to follow)
     showChorus(0);
     scoreView.showStart();
