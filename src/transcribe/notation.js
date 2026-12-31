@@ -662,11 +662,11 @@
     let prevChord = null;
     score.measures.forEach((meas, mi) => {
       if (mi < from || mi >= to) {
-        if (meas.chords.length) prevChord = meas.chords[meas.chords.length - 1];
+        if (meas.chords.length && mi >= body) prevChord = meas.chords[meas.chords.length - 1];
         return;
       }
       const blank = mi < body;
-      if (blank) meas = { items: [{ rest: true, measureRest: true, start: 0, dur: bpb * TPB, dots: 0 }], chords: bars.rest ? [] : meas.chords, marks: [] };
+      if (blank) meas = { items: [{ rest: true, measureRest: true, start: 0, dur: bpb * TPB, dots: 0 }], chords: [], marks: [] };
       L.push(`    <measure number="${mi + 1 - base}">`);
       if (mi === from) {
         L.push('      <attributes>');

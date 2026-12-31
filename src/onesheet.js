@@ -94,10 +94,8 @@ export function swapChords(text, sync, chart) {
   const pins = chart.sync.map((p) => { const q = near(own.timeToQ(p.t)); return { q, by: p.q - q }; });
   const choruses = chart.form === false ? 1 : MAX_CHORUSES, firstQ = pickup(P);
   const marks = new Map(); // sheet's written bar → what goes in it
-  const rest = +(measures[0].querySelector('multiple-rest')?.textContent || 0); // (it begins with a long rest: no chords in that)
   let last = 1;
   for (const b of sheet.bars) {
-    if (b.m < rest) continue;
     const from = b.startQ + pins.reduce((a, p) => (Math.abs(p.q - b.startQ) < Math.abs(a.q - b.startQ) ? p : a)).by, to = from + b.lenQ - 1e-6;
     const here = [];
     // (an intro gets the end of the form, as in the transcriber, without its section letters)
@@ -112,6 +110,10 @@ export function swapChords(text, sync, chart) {
     }
     marks.set(b.m, here);
   }
+
+  // (nothing written before the first chorus, a vamp left empty: no chords there either)
+  const one = [...marks].find(([, here]) => here.some((x) => x.chorus === 1))?.[0] || 0;
+  if (!measures.slice(0, one).some((m) => m.querySelector('pitch'))) for (let m = 0; m < one; m++) marks.set(m, []);
 
   const degrees = [...doc.querySelectorAll('note > lyric')].some(isDegree);
   const numbered = [...part.querySelectorAll('direction words')].some((w) => /^Chorus \d+$/.test(w.textContent.trim()));
