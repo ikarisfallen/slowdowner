@@ -45,13 +45,17 @@ Slowdowner or Music Speed Changer.
 - **Lines that stay in step**: every line of the sheet music starts on a multiple of *Bars per line*. Where the
   bars are too crowded for that, that stretch is halved, and the next line is in step again.
 - **Count-in**: with a loop on, four beats before the first time through and before every repeat.
-- **Notes written from the sound** (on a computer): *Transcribe* next to the sheet music takes one stem
-  (the bass, or another that plays one note at a time), writes down its notes with the project's chords
-  and sync points, and lets you correct them. *Choruses* (without chords: *Bars*) picks what goes in the sheet:
-  a new one starts with the first chorus, and corrections in the others are kept. *Save to project* puts them in
-  the project's sheet. A second
-  stem gets a sheet of its own with the same chords; buttons over the music then switch between the two.
-  *Time in the recording* (Parameters, Notation) writes a small `@1:23` above every so many bars.
+- **Notes written from the sound** (on a computer): *Transcribe* next to the sheet music takes one stem (the
+  bass, or another that plays one note at a time), writes down its notes with the project's chords and sync
+  points, and lets you correct them. *Choruses* (without chords: *Bars*) picks what goes in the sheet: a new
+  one starts with the first chorus, and corrections in the others are kept. *Before bar 1* says what becomes
+  of the bars before it (a vamp, say): hidden, one long rest with their number, or written in full. *Save to
+  project* puts them in the project's sheet. If a file with notes of its own was added and lined up, it asks
+  whether to start from those: they go in as written, fingerings and text included, in place of what is
+  heard in those bars, only those bars go in the sheet, and saving puts it in the file's place. Without
+  chords that go on to the end of the track, the project then shows just those bars too. A second stem gets
+  a sheet of its own with the same chords; buttons over the music then switch between the two. *Time in the
+  recording* (Parameters, Notation) writes a small `@1:23` above every so many bars.
 
 ## Sound engine
 

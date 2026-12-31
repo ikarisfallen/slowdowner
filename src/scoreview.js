@@ -22,6 +22,7 @@
 // it sounds, whatever the spacing).
 
 import { readGrid, drawGrid } from './chordgrid.js';
+import { leadRest, drawLongRest } from './longrest.js';
 
 const GRADES_H = 15; // room for the row of grades (timing)
 const ABOVE_H = 17; // room for the row of section marks and times in the recording ("@1:23")
@@ -137,7 +138,7 @@ export class ScoreView {
       if (!s) return;
       const r = s.el.getBoundingClientRect();
       const hit = this._barAtX(s.line, e.clientX - r.left);
-      if (hit) this.onTap?.(hit);
+      if (hit) this.onTap?.(this._out(hit));
     });
     host.addEventListener('pointercancel', drop);
     host.addEventListener('lostpointercapture', drop);
@@ -170,15 +171,25 @@ export class ScoreView {
   // grid: it has only chords. above: written bar → { mark, time }, drawn over it.
   async load(xmlText, lenQ, { grid = false, above = null } = {}) {
     const token = ++this._token;
+    // (a long rest at the start is one bar in here, and as many as it stands for outside)
+    const long = leadRest(xmlText);
+    this.lead = long?.n || 0;
+    this._leadQ = lenQ[0];
+    if (long) {
+      xmlText = long.text;
+      lenQ = [lenQ.slice(0, long.n).reduce((a, b) => a + b, 0), ...lenQ.slice(long.n)];
+      above = above && new Map([...above].reverse().map(([m, v]) => [this._in({ m }).m, v]));
+    }
     this.above = above?.size ? above : null;
     this.grid = null;
     if (grid) {
       this.work.innerHTML = '';
       this.grid = readGrid(xmlText);
+      if (long) this.grid[0].long = long.n;
       this.osmd = {}; // (nothing for it to do)
       this.lenQ = lenQ;
       this.count = this.grid.length;
-      this.implicit = lenQ.length > 1 && lenQ[0] < lenQ[1];
+      this.extra = this.implicit = !!long || (lenQ.length > 1 && lenQ[0] < lenQ[1]);
       this._relayout(0);
       return true;
     }
@@ -212,8 +223,21 @@ export class ScoreView {
     const src = osmd.Sheet.SourceMeasures;
     this.count = src.length;
     this.implicit = !!src[0]?.ImplicitMeasure; // (OSMD counts a pickup bar differently)
+    this.extra = this.implicit || !!long; // a bar on the first line besides the usual number
     this._relayout(0);
     return true;
+  }
+
+  // A place { m, q, … } in the written bars as one in the drawn bars, and back.
+  _in(p) {
+    if (!this.lead || p?.m == null) return p;
+    return p.m < this.lead ? { ...p, m: 0, q: p.m * this._leadQ + (p.q || 0) } : { ...p, m: p.m - this.lead + 1 };
+  }
+  _out(p) {
+    if (!this.lead || p?.m == null) return p;
+    if (p.m) return { ...p, m: p.m + this.lead - 1 };
+    const k = Math.min(this.lead - 1, Math.floor((p.q || 0) / this._leadQ + 1e-6));
+    return { ...p, m: k, q: (p.q || 0) - k * this._leadQ };
   }
 
   get ready() {
@@ -238,7 +262,7 @@ export class ScoreView {
       const rows = this._rows();
       return [rows[c * LINES_PER_CHUNK] ?? this.count, (rows[(c + 1) * LINES_PER_CHUNK] ?? this.count) - 1];
     }
-    const off = this.implicit ? 1 : 0, per = this.layout.barsPerLine * LINES_PER_CHUNK;
+    const off = this.extra ? 1 : 0, per = this.layout.barsPerLine * LINES_PER_CHUNK;
     const a = c === 0 ? 0 : off + c * per;
     return [a, Math.min(this.count - 1, off + (c + 1) * per - 1)];
   }
@@ -249,7 +273,7 @@ export class ScoreView {
       while (k > 0 && rows[k] > m) k--;
       return Math.floor(k / LINES_PER_CHUNK);
     }
-    const off = this.implicit ? 1 : 0, per = this.layout.barsPerLine * LINES_PER_CHUNK;
+    const off = this.extra ? 1 : 0, per = this.layout.barsPerLine * LINES_PER_CHUNK;
     return Math.max(0, Math.floor((m - off) / per));
   }
 
@@ -281,7 +305,7 @@ export class ScoreView {
     this.work.style.width = `${this._w}px`;
     osmd.zoom = this.layout.zoom;
     R.RenderXMeasuresPerLineAkaSystem = this.layout.barsPerLine;
-    R.PlannedPickup = this.implicit && a === 0 ? 1 : 0;
+    R.PlannedPickup = this.extra && a === 0 ? 1 : 0;
     R.StretchLastSystemLine = b < this.count - 1; // (the piece's last line keeps its natural width)
     R.MinMeasureToDrawIndex = a;
     R.MaxMeasureToDrawIndex = b;
@@ -303,6 +327,12 @@ export class ScoreView {
       const ps = sys.PositionAndShape, sy = ps.AbsolutePosition.y;
       let y0 = oy + (sy + ps.BorderMarginTop) * unit - 2;
       if (this.above && sys.GraphicalMeasures.some((col) => this.above.has(index.get((col || []).find(Boolean))))) y0 -= ABOVE_H;
+      const long = this.lead && a === 0 && k === 0 && GS.MeasureList[0]?.find(Boolean);
+      if (long) {
+        const at = long.PositionAndShape, x = at.AbsolutePosition.x * unit, y = at.AbsolutePosition.y * unit;
+        drawLongRest(svg, { x0: x + (long.beginInstructionsWidth || 0) * unit, x1: x + at.Size.width * unit, y, sp: unit, n: this.lead, color: '#e6e9f0' });
+        y0 = Math.min(y0, oy + y - 3 * unit); // (room for its number)
+      }
       const bottom = oy + (sy + ps.BorderMarginBottom) * unit;
       const line = { c, k, key: `${c}:${k}`, y0, h: bottom - y0 + 2, geo: new Map(), a: Infinity, b: -Infinity, lenQ: 0 };
       // the staves (top line of the first to bottom line of the last): what
@@ -415,7 +445,7 @@ export class ScoreView {
               const n = gn.sourceNote;
               if (!n || n.isRest() || !n.Pitch) continue;
               const ht = n.Pitch.getHalfTone(), pc = ((ht % 12) + 12) % 12;
-              const d = info(m, q, pc);
+              const d = info(this._out({ m }).m, q, pc);
               if (!d) continue;
               // a tied-over note: only labelled again if the chord changed under it
               const tie = n.NoteTie, cont = tie && tie.StartNote !== n;
@@ -630,7 +660,7 @@ export class ScoreView {
     s.overlay.append(s.loop, s.marks, s.pins, s.degs, s.grades);
     s.el.append(s.clip, s.overlay);
     s.el.style.height = `${line.H}px`;
-    s.el.dataset.bars = `${line.a + 1}-${line.b + 1}`; // (written bars, numbered from 1)
+    s.el.dataset.bars = `${this._out({ m: line.a }).m + 1}-${this._out({ m: line.b, q: Infinity }).m + 1}`; // (written bars, numbered from 1)
     const svg = this.chunks.get(line.c).svg.cloneNode(true);
     svg.style.position = 'absolute';
     svg.style.left = '0';
@@ -714,7 +744,7 @@ export class ScoreView {
     const key = JSON.stringify(spans);
     if (key === this._loopKey) return;
     this._loopKey = key;
-    this._loopSpans = spans;
+    this._loopSpans = this.lead ? spans?.map(({ m, q0, q1 }) => { const p = this._in({ m, q: q0 }); return { m: p.m, q0: p.q, q1: p.q + q1 - q0 }; }) : spans;
     for (const s of this.slots.values()) this._paintLoop(s);
   }
   _paintLoop(s) {
@@ -730,7 +760,7 @@ export class ScoreView {
   // Markers: [{ m, q, color, label }] as coloured lines with their number in
   // a row of their own under the degrees (clear of the notes).
   setMarks(marks) {
-    this._marks = marks;
+    this._marks = marks?.map((p) => this._in(p));
     for (const s of this.slots.values()) this._paintMarks(s);
   }
   _paintMarks(s) {
@@ -760,7 +790,7 @@ export class ScoreView {
   // stack under each note (below the degrees); null takes them away.
   setGrades(tags) {
     const had = !!this._grades;
-    this._grades = tags;
+    this._grades = tags && tags.map((p) => this._in(p));
     if (!this.osmd) return;
     if (had !== !!tags) this._relayout(); // (the lines need more or less room)
     else for (const s of this.slots.values()) this._paintGrades(s);
@@ -775,7 +805,7 @@ export class ScoreView {
 
   // Small pins over the bars that have a sync point.
   setPins(ms) {
-    this._pinMs = ms;
+    this._pinMs = ms?.map((m) => this._in({ m }).m);
     for (const s of this.slots.values()) this._paintPins(s);
   }
   _paintPins(s) {
@@ -791,6 +821,7 @@ export class ScoreView {
   // there even if the music was just scrolled by hand.
   setCursor(m, q, jump = false) {
     if (jump) this._manualUntil = 0;
+    if (this.lead) ({ m, q } = this._in({ m, q }));
     this._cur = m == null ? null : { m, q };
     const L = m == null || !this.osmd ? null : this._lineOf(m);
     if (L) {
@@ -838,6 +869,7 @@ export class ScoreView {
   }
 
   setSelected(m) {
+    m = this._in({ m }).m;
     if (m === this._selM) return;
     this._selM = m;
     // (bring its line into view if it isn't)
@@ -874,6 +906,7 @@ export class ScoreView {
     this._selM = null;
     this._loopSpans = this._pinMs = this._marks = null;
     this._loopKey = '';
+    this.lead = 0;
     this._degInfo = null;
     this._grades = null;
     this.view.style.height = '';

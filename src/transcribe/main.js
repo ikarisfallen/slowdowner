@@ -12,7 +12,7 @@ import * as db from '../db.js';
 import * as drive from '../drive.js';
 import * as projects from '../projects.js';
 import { cfgOf, fileOf, sheetsOf, sheetName, sheetFileName, keepChart, chartText } from '../sheets.js';
-import { scoreText, parseScore, makeSyncMap } from '../score.js';
+import { scoreText, parseScore, makeSyncMap, fileNotes } from '../score.js';
 
 window.opensheetmusicdisplay = osmd;
 window.SignalsmithStretch = SignalsmithStretch;
@@ -61,7 +61,7 @@ async function openProject(song, stem) {
 
   // what to go on from: the project's copy, or later work on this computer
   const draft = song.sheetDrafts?.[stem], saved = sheet?.work || null;
-  const work = draft && draft.at > (saved?.at || 0) ? draft : saved;
+  let work = draft && draft.at > (saved?.at || 0) ? draft : saved;
 
   // the chords, and where their bars are in the recording
   // (the sheet's own; a second stem has those of the first; else those of a file that was added)
@@ -79,7 +79,20 @@ async function openProject(song, stem) {
     parsed = parseScore(await blob.text());
     parsed.tempo = kept.tempo;
   }
-  const sync = parsed && cfg?.sync?.length ? cfg.sync.slice().sort((a, b) => a.q - b.q) : null;
+  let sync = parsed && cfg?.sync?.length ? cfg.sync.slice().sort((a, b) => a.q - b.q) : null, tempo = parsed?.tempo;
+  if (!sync && work?.given?.sync) ({ sync, tempo } = work.given); // (begun from a file without chords, which is gone now)
+  // A file that was added may have this line already: go on from its notes, and take its
+  // place in the project. (Asked, as it can also be a head or another instrument's part.)
+  let given = null, instead = null;
+  if (!saved && work?.given && !kept && added) instead = cfg; // (begun from it, not saved yet)
+  else if (!saved && !work?.edits.length && !work?.added.length && !kept && added && sync) {
+    try { given = fileNotes(await scoreText(added)); } catch (e) { console.warn('No notes:', e.message); }
+    if (given && confirm(`“${cfg.name}” already has notes. Start from them?\n\nOK: they go in where you lined them up, and when you save, this transcription takes the place of that file in the project.\n\nCancel: write down all notes from the recording.`)) {
+      instead = cfg;
+      work = null;
+      if (!chart?.sync) given.keep = { sync, tempo };
+    } else given = null;
+  }
   // chords these notes were not written with: something to save, also with no note changed
   let newChords = !!sheet?.stem && !!chart && (!!kept?.fresh || !sheet.chart);
   const idle = () => (newChords ? 'The chords were replaced: save to go over the notes with them' : '');
@@ -113,8 +126,8 @@ async function openProject(song, stem) {
   $('#back-btn').onclick = async (e) => { if (timer) { e.preventDefault(); await keep(); location.href = './'; } };
 
   BT.project = {
-    name: song.name, exportName: sheetFileName(song.name, sheetName(mine, stem)), instrument: instrumentOf(stem, mine.name), work, sync, tempo: parsed?.tempo || null, form: cfg?.form !== false,
-    map: sync && makeSyncMap(sync, 60 / (parsed.tempo || 120)), changed,
+    name: song.name, exportName: sheetFileName(song.name, sheetName(mine, stem)), instrument: instrumentOf(stem, mine.name), work, sync, tempo: tempo || null, form: cfg?.form !== false,
+    map: sync && makeSyncMap(sync, 60 / (tempo || 120)), changed, given,
   };
   await start();
 
@@ -131,6 +144,7 @@ async function openProject(song, stem) {
   note.textContent = work !== saved ? 'Changes not saved to the project yet' : idle();
 
   // ---- saving ----
+  let oldFile = null; // (of the sheet this one took the place of: to Drive's bin)
   async function send() {
     note.textContent = 'Saving to Google Drive…';
     toDrive.hidden = true;
@@ -140,6 +154,7 @@ async function openProject(song, stem) {
       await projects.saveProjects();
       const now = await db.getSong(song.id);
       if (now.sheetFiles?.[sheet.id]?.dirty) throw new Error('the upload didn’t go through');
+      if (oldFile) { await drive.trash(oldFile).catch((e) => console.warn('Still in Drive:', e.message)); oldFile = null; }
       note.textContent = 'Saved, here and in Google Drive';
     } catch (e) {
       console.error('Not sent:', e);
@@ -164,6 +179,12 @@ async function openProject(song, stem) {
       timer = 0;
       draftAt = 0;
       await db.setSheetDraft(song.id, stem, null);
+      if (instead) {
+        oldFile = instead.driveFileId || null;
+        instead = null;
+        await db.updateSongSettings(song.id, { score: null });
+        await db.patchSong(song.id, { scoreBlob: null, scoreAt: null });
+      }
       last = plain(w);
       newChords = false;
       localStorage.removeItem(`sheetView:${song.id}`); // (there are notes to show now)

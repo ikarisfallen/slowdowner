@@ -58,6 +58,9 @@
     const slots = gridSlots(p);
     const off = p.timingOffsetMs / 1000;
     const readable = !!p.readable;
+    // notes with a tick are where they were written down before: nothing to work out
+    const given = notes.filter(n => n.tick != null);
+    notes = notes.filter(n => n.tick == null);
     if (readable) notes = cleanUpNotes(notes, beatMap, off);
 
     // Snap a beat position to the nearest allowed slot. In readable mode lateness is
@@ -112,13 +115,20 @@
         (!prev.src.manual && (ev.b1 - ev.b0) > (prev.b1 - prev.b0));
       if (wins) placed.set(key, ev);
     }
-    const evs = Array.from(placed.values());
+    let evs = Array.from(placed.values());
+    // (what was heard doesn't get in between notes that were written down before)
+    const own = p.givenTicks;
+    if (own) evs = evs.filter(ev => {
+      const t = ev.beat * TPB + slotTick(ev.slot, isTripSlot(ev.slot));
+      return ev.src.added || t < own[0] || t >= own[1];
+    });
 
     // which beats are notated as triplets
     const tripletBeats = new Set();
     for (const ev of evs) {
       if (isTripSlot(ev.slot)) tripletBeats.add(ev.beat);
     }
+    for (const n of given) for (const t of [n.tick, n.endTick]) if (t % 4 === 0 && t % TPB) tripletBeats.add(Math.floor(t / TPB));
     const isTrip = b => tripletBeats.has(b);
     for (const ev of evs.concat(members)) ev.tick = ev.beat * TPB + slotTick(ev.slot, isTrip(ev.beat));
     evs.sort((a, b) => a.tick - b.tick);
@@ -162,7 +172,8 @@
     // chord tones start out with their leader's length
     const leaderEnd = new Map(evs.map(ev => [ev.key, ev.endTick]));
     for (const m of members) m.endTick = leaderEnd.get(m.key) ?? m.tick + TPB;
-    const all = evs.concat(members).sort((a, b) => a.tick - b.tick);
+    const all = evs.concat(members, given.map(n => ({ midi: n.midi, src: n, b0: n.tick / TPB, b1: n.endTick / TPB, tick: n.tick, endTick: n.endTick })))
+      .sort((a, b) => a.tick - b.tick);
     applyTimingEdits(all, isTrip, b => tripletBeats.delete(b));
     limitSubdivision(all, isTrip, b => tripletBeats.delete(b), p.shortestNote);
     return { evs: all, isTrip };
@@ -213,6 +224,7 @@
       return Math.round(t / step) * step;
     };
     for (const ev of evs) {
+      if (ev.src.tick != null && !ev.src.timing) continue; // (as written)
       ev.tick = fit(ev.tick, false);
       ev.endTick = Math.max(fit(ev.endTick, true), ev.tick + step);
     }
@@ -388,6 +400,7 @@
       if (g && g.start === ev.start) { g.midis.push(ev.midi); g.ghostOf.set(ev.midi, ev.ghost); g.end = Math.max(g.end, ev.end); }
       else groups.push({ start: ev.start, end: ev.end, midis: [ev.midi], ghostOf: new Map([[ev.midi, ev.ghost]]), contM: new Set() });
       if (ev.cont) groups[groups.length - 1].contM.add(ev.midi);
+      else if (ev.src.extra) { const last = groups[groups.length - 1]; (last.extraOf = last.extraOf || new Map()).set(ev.midi, ev.src.extra); }
     }
     for (const g of groups) { g.midis.sort((a, b) => a - b); g.ghosts = g.midis.map(m => !!g.ghostOf.get(m)); }
     // per-note ties into a continuation (only the held pitches, not the whole chord)
@@ -409,7 +422,7 @@
         const ev = groups[j];
         const s = Math.max(ev.start, m0), e = Math.min(ev.end, m1);
         if (s > pos) segs.push({ rest: true, s: pos, e: s });
-        segs.push({ rest: false, s, e, midis: ev.midis, ghosts: ev.ghosts, midi: ev.midis[0], tieIn: ev.start < m0, tieOut: ev.end > m1,
+        segs.push({ rest: false, s, e, extraOf: ev.start >= m0 ? ev.extraOf : null, midis: ev.midis, ghosts: ev.ghosts, midi: ev.midis[0], tieIn: ev.start < m0, tieOut: ev.end > m1,
           tieInM: ev.start >= m0 ? ev.tieInM : null, tieOutM: ev.end <= m1 ? ev.tieOutM : null });
         pos = e;
       }
@@ -424,6 +437,7 @@
             it.tieStop = k > 0 || seg.tieIn;
             it.tieStart = k < pieces.length - 1 || seg.tieOut;
             it.tieInM = k === 0 ? seg.tieInM : null;
+            it.extraOf = k === 0 ? seg.extraOf : null;
             it.tieOutM = k === pieces.length - 1 ? seg.tieOutM : null;
           }
           items.push(it);
@@ -609,9 +623,12 @@
   // range {from, to} (measure indices) writes just those bars, as a standalone
   // document for the chunked sheet preview: the first bar restates clef/key/time
   // and the chord in effect; bar numbers stay the real ones.
-  // bars {from, to}: the bars that are written down at all (a few choruses), in the file
-  // and in the preview; none: every one.
+  // bars {from, to, body, rest, base}: the bars that are written down at all (a few
+  // choruses), in the file and in the preview; none: every one. Those before `body` are
+  // empty, written as one long rest if `rest`; `base` is the bar numbered 1. (range.long:
+  // that rest as the preview wants it, one bar with nothing in it.)
   function toMusicXML(score, p, meta, range, bars) {
+    const body = (bars && bars.body) || 0, base = (bars && bars.base) || 0;
     const first = bars ? bars.from : 0, end = bars ? bars.to : score.measures.length;
     const from = range ? range.from : first, to = range ? range.to : end;
     const fifths = p.keyFifths;
@@ -648,7 +665,9 @@
         if (meas.chords.length) prevChord = meas.chords[meas.chords.length - 1];
         return;
       }
-      L.push(`    <measure number="${mi + 1}">`);
+      const blank = mi < body;
+      if (blank) meas = { items: [{ rest: true, measureRest: true, start: 0, dur: bpb * TPB, dots: 0 }], chords: bars.rest ? [] : meas.chords, marks: [] };
+      L.push(`    <measure number="${mi + 1 - base}">`);
       if (mi === from) {
         L.push('      <attributes>');
         L.push(`        <divisions>${TPB}</divisions>`);
@@ -664,6 +683,7 @@
         } else {
           L.push('        <clef><sign>F</sign><line>4</line><clef-octave-change>-1</clef-octave-change></clef>');
         }
+        if (blank && bars.rest && !range) L.push(`        <measure-style><multiple-rest>${body - first}</multiple-rest></measure-style>`);
         L.push('      </attributes>');
         if (mi === first) {
           const bpm = Math.round(meta.bpm);
@@ -680,7 +700,7 @@
           L.push('      ' + prevChord.xml); // restate the chord carried into this chunk
         }
       }
-      if (!range && meta.times && meta.times[mi]) { // where this bar is in the recording (the preview draws it itself)
+      if (!range && meta.times && meta.times[mi] && !(blank && bars.rest)) { // where this bar is in the recording (the preview draws it itself)
         L.push(`      <direction placement="above"><direction-type><words font-size="8">${esc(meta.times[mi])}</words></direction-type></direction>`);
       }
       const accState = new Map(); // "step+octave" -> alter currently in force
@@ -732,9 +752,10 @@
             }
           }
         }
+        if (it.extraOf) for (const m of pitches) { const x = it.extraOf.get(m); if (x && x.before) L.push('      ' + x.before); }
         pitches.forEach((noteMidi, ci2) => {
         const chordTone = ci2 > 0;
-        const cutIn = mi === first && it.start === 0, cutOut = mi === end - 1 && it.start + it.dur === bpb * TPB; // (held from or into a bar that isn't written)
+        const cutIn = mi === Math.max(first, body) && it.start === 0, cutOut = mi === end - 1 && it.start + it.dur === bpb * TPB; // (held from or into a bar that isn't written)
         const tieStop = !it.rest && !cutIn && (it.tieStop || !!(it.tieInM && it.tieInM.has(noteMidi)));
         const tieStart = !it.rest && !cutOut && (it.tieStart || !!(it.tieOutM && it.tieOutM.has(noteMidi)));
         const parts = chordTone ? ['<chord/>'] : [];
@@ -773,6 +794,8 @@
         if (tieStart) nots.push('<tied type="start"/>');
         if (it.tupletStart && !chordTone) nots.push('<tuplet type="start" bracket="yes"/>');
         if (it.tupletStop && !chordTone) nots.push('<tuplet type="stop"/>');
+        const extra = it.extraOf && it.extraOf.get(noteMidi);
+        if (extra && extra.notations) nots.push(extra.notations);
         if (nots.length) parts.push('<notations>' + nots.join('') + '</notations>');
         // chord degree under the note (one lyric line per chord tone, top note first)
         // (also on a tied continuation when the chord changes right there)
@@ -785,7 +808,7 @@
               `<text font-size="7">${deg}</text></lyric>`);
           }
         }
-        L.push('      <note>' + parts.join('') + '</note>');
+        L.push((range && range.long ? '      <note print-object="no">' : '      <note>') + parts.join('') + '</note>');
         });
       }
       if (meas.chords.length) prevChord = meas.chords[meas.chords.length - 1];

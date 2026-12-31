@@ -458,6 +458,49 @@ export function scoreNotes(score) {
   return out;
 }
 
+// The notes a file has, in playing order, for the transcriber to go on from: { notes:
+// [{ q, d (quarter notes from the start), midi, ghost, extra }], totalQ, swing }, or
+// null. extra: what is written with a note and is no pitch or rhythm (fingerings,
+// strings, articulations, text above or below it): { notations, before }, as MusicXML.
+export function fileNotes(text) {
+  const P = parseScore(text), doc = new DOMParser().parseFromString(text, 'application/xml');
+  let div = 1, transpose = 0;
+  const written = [...doc.querySelector('part').querySelectorAll(':scope > measure')].map((meas) => {
+    const out = [];
+    let pos = 0, start = 0, before = '';
+    for (const el of meas.children) {
+      const dur = +(el.querySelector(':scope > duration')?.textContent || 0);
+      if (el.nodeName === 'attributes') {
+        div = +(el.querySelector('divisions')?.textContent || div);
+        const t = el.querySelector('transpose');
+        if (t) transpose = +(t.querySelector('chromatic')?.textContent || 0) + 12 * +(t.querySelector('octave-change')?.textContent || 0);
+      } else if (el.nodeName === 'direction') {
+        const says = [...el.querySelectorAll('words')].map((w) => w.textContent.trim());
+        if (!el.querySelector('words, dynamics') || el.querySelector('rehearsal, metronome') || says.some((w) => DEGREE_TEXT.test(w) || /^(@\d|Chorus \d+$|Swing$)/.test(w))) continue; // (the transcriber's own)
+        const d = el.cloneNode(true);
+        d.querySelectorAll('offset, sound, staff').forEach((x) => x.remove());
+        before += d.outerHTML;
+      } else if (el.nodeName === 'backup') pos -= dur;
+      else if (el.nodeName === 'forward') pos += dur;
+      else if (el.nodeName === 'note' && !el.querySelector('grace')) {
+        if (!el.querySelector('chord')) { start = pos; pos += dur; }
+        const midi = soundingPitch(el, transpose);
+        if (midi == null || +(el.querySelector('staff')?.textContent || 1) !== 1) continue;
+        const notations = [...el.querySelectorAll(':scope > notations > *')].filter((x) => x.nodeName !== 'tied' && x.nodeName !== 'tuplet').map((x) => x.outerHTML).join('');
+        out.push({ q: start / div, d: dur / div, midi, tied: !!el.querySelector('tie[type="stop"]'), ghost: el.querySelector('notehead')?.textContent.trim() === 'x', ...(notations || before ? { extra: { notations, before } } : {}) });
+        before = '';
+      }
+    }
+    return out;
+  });
+  const notes = [];
+  for (const b of P.bars) for (const { tied, ...n } of written[b.m]) {
+    const q = b.startQ + n.q, held = tied && notes.findLast((x) => x.midi === n.midi && Math.abs(x.q + x.d - q) < 0.01);
+    if (held) held.d += n.d; else notes.push({ ...n, q });
+  }
+  return notes.length ? { notes, totalQ: P.totalQ, swing: [...doc.querySelectorAll('words')].some((w) => /swing/i.test(w.textContent)) } : null;
+}
+
 // Index of the bar (in playing order) that contains score position q.
 export function barAtQ(score, q) {
   const B = score.bars;

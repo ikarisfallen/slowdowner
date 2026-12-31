@@ -73,6 +73,7 @@ export function drawGrid(bars, lenQ, { a, b, per, width, zoom, c, first = 0, row
       else if (bar.bar === 'light-heavy') out.push(V(x1 - 1.5, y, H, 3.5), V(x1 - 5.5, y, H));
       else out.push(V(x1, y, H), bar.bar ? V(x1 - 3.5, y, H) : '');
       if (bar.back && bar.times > 2) out.push(T(x1 - 2, y - 4, 11, `×${bar.times}`, 'text-anchor="end"'));
+      if (bar.long) out.push(`<path d="M${x0 + 10} ${y + H * 0.68}H${x1 - 10}" stroke-width="6"/>`, V(x0 + 10, y + H * 0.5, H * 0.36, 2), V(x1 - 10, y + H * 0.5, H * 0.36, 2), T((x0 + x1) / 2, y + H * 0.42, size * 0.72, String(bar.long), 'text-anchor="middle"')); // (a long rest)
       // chords: all of a bar's at one size, the biggest that fits. Each is on its
       // beat, or in a tight bar as soon after it as the one before leaves room.
       const span = (ch, px) => wide(ch.root, px) + wide(ch.rest, px * REST) + wide(ch.bass, px * REST) + 1;

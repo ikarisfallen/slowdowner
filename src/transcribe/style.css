@@ -156,7 +156,7 @@ body.dragging::after {
 .edits-bar { display: flex; align-items: center; gap: 8px; font-size: 12px; }
 
 .part-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 13px; }
-.part-bar[hidden] { display: none; }
+.part-bar[hidden], .part-bar [hidden] { display: none; }
 .part-bar select { padding: 5px 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); color: var(--text); font: inherit; }
 .sheet { position: relative; }
 .sheet.busy::before {

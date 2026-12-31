@@ -2,6 +2,7 @@
 // is that project, see main.js: its stem, its chords and sync points, and where
 // the edits are kept. Without one, files are loaded by hand.)
 // UI: parameters, pipeline orchestration, piano roll, playback, sheet preview, export.
+import { drawLongRest } from '../longrest.js';
 (function (BT) {
   'use strict';
 
@@ -136,13 +137,14 @@
   const DEFAULTS = {};
   PARAMS.forEach(g => g.items.forEach(it => { if (it.type !== 'chart' && it.type !== 'drums') DEFAULTS[it.key] = it.def; }));
   // which choruses go in the sheet (without chords: which bars), counted from 1; 0 = all of them
-  const PART = { chorusFrom: 0, chorusTo: 0, barFrom: 0, barTo: 0 };
+  // intro: the bars before the first of them, 'hide', 'rest' (one long rest) or 'bars'
+  const PART = { chorusFrom: 0, chorusTo: 0, barFrom: 0, barTo: 0, intro: 'hide' };
   Object.assign(DEFAULTS, PART);
   const STORE_KEY = 'bassline-transcriber-params-v1';
 
   // the settings to start from (in a project: those of its instrument)
   const startParams = () => Object.assign({}, DEFAULTS, PROJECT ? Object.assign({ instrument: PROJECT.instrument, chartLoop: PROJECT.form }, INSTRUMENTS[PROJECT.instrument].set) : {});
-  let params = Object.assign(startParams(), !PROJECT ? {} : PROJECT.work ? PROJECT.work.params : { chorusFrom: 1, chorusTo: 1 }); // (a new one starts with one chorus)
+  let params = Object.assign(startParams(), !PROJECT ? {} : PROJECT.work ? PROJECT.work.params : { chorusFrom: 1, chorusTo: 1, ...(PROJECT.given && !PROJECT.given.swing ? { markSwing: false } : {}) }); // (a new one starts with one chorus)
   if (!PROJECT) try {
     const saved = JSON.parse(localStorage.getItem(STORE_KEY) || 'null');
     if (saved && !(saved._v >= 2)) {
@@ -419,6 +421,13 @@
       $('stop-btn').disabled = false;
       $('beat1-btn').disabled = false;
       recompute();
+      if (state.part && state.part.body) { // (open where the sheet starts)
+        const sc = state.result.score;
+        seek(Math.max(0, sc.beatMap.beatToTime(sc.barStartBeat + state.part.body * sc.bpb) - params.timingOffsetMs / 1000));
+        state.view.t0 = Math.max(0, playPos - 0.5);
+        clampView();
+        drawRoll();
+      }
     } catch (err) {
       console.error(err);
       setProgress(null);
@@ -583,6 +592,7 @@
     if (state.added.length) {
       notes = notes.concat(state.added.map(a => ({
         start: a.start, end: a.end, midi: a.midi, pitch: a.midi, attack: true, added: true, id: a.id,
+        ...(a.q != null ? { given: true, q: a.q, d: a.d, ghost: !!a.ghost, extra: a.extra } : {}),
       }))).sort((x, y) => x.start - y.start);
     }
     if (!state.edits.size && !state.added.length) return notes;
@@ -593,13 +603,29 @@
       if (e && e.del) continue;
       if (!e && !n.added) { out.push(n); continue; }
       const ed = e || {};
-      const len = ed.len || (n.added ? 12 : 0);
+      const len = ed.len || (n.added && !n.given ? 12 : 0);
       out.push(Object.assign({}, n, {
-        midi: ed.midi ?? n.midi, autoMidi: n.midi, manual: true, ghost: !!ed.ghost,
+        midi: ed.midi ?? n.midi, autoMidi: n.midi, manual: true, touched: !!e, ghost: ed.ghost ?? !!n.ghost,
         timing: ed.dStart || len ? { dStart: ed.dStart || 0, len, over: !!ed.over } : null,
       }));
     }
     return out;
+  }
+  // Notes that came with a file (state.added, with a q: quarter notes from the start of
+  // the chart) are where they were written, whatever the recording says; what was heard
+  // in those bars (state.given: { from, to }, in the same q) makes way for them.
+  const isGiven = a => a.q != null;
+  function placeGiven(notes, beats, p) {
+    if (!state.given || state.lead == null) return notes;
+    const bm = NT.makeBeatMap(beats), off = p.timingOffsetMs / 1000, { from, to } = state.given;
+    return notes.filter(n => {
+      if (n.added) return true;
+      const q = bm.timeToBeat(n.start + off) - state.lead;
+      return q < from - 0.25 || q >= to - 0.25; // (a little early still belongs to the beat)
+    }).map(n => (n.given ? Object.assign({}, n, {
+      tick: Math.round((state.lead + n.q) * NT.TPB), endTick: Math.round((state.lead + n.q + n.d) * NT.TPB),
+      start: bm.beatToTime(state.lead + n.q) - off, end: bm.beatToTime(state.lead + n.q + n.d) - off,
+    }) : n)).sort((a, b) => a.start - b.start);
   }
   const editsStoreKey = () => 'bassline-transcriber-edits|' + state.fileName + '|' + duration().toFixed(1);
   function saveEdits() {
@@ -612,6 +638,7 @@
   function loadEdits() {
     state.edits = new Map();
     state.added = [];
+    state.given = null;
     state.barlines = {};
     state.barOrigin = null;
     state.undo = [];
@@ -622,6 +649,12 @@
       state.seed = (saved && saved.seed) || [];
       if (Array.isArray(saved)) saved = { edits: saved, added: [] }; // older format
       state.added = (saved && saved.added) || [];
+      state.given = (saved && saved.given) || null;
+      if (!saved && PROJECT && PROJECT.given) {
+        state.given = { from: 0, to: PROJECT.given.totalQ, ...(PROJECT.given.keep || {}) };
+        state.added = PROJECT.given.notes.map((n, i) => Object.assign({ id: i + 1, start: 0, end: 0 }, n));
+        state.partFromFile = true;
+      }
       state.barlines = (saved && saved.barlines) || {};
       state.barOrigin = saved && saved.barOrigin != null ? saved.barOrigin : null;
       state.added.forEach((a, i) => { if (a.id == null) a.id = i + 1; });
@@ -650,7 +683,7 @@
       if ('dStart' in c) { if (c.dStart) e.dStart = c.dStart; else delete e.dStart; }
       if ('len' in c) { if (c.len) e.len = c.len; else delete e.len; }
       if (c.del) e.del = true;
-      if ('ghost' in c) { if (c.ghost) e.ghost = true; else delete e.ghost; }
+      if ('ghost' in c) { if (c.ghost) e.ghost = true; else if (c.src.given) e.ghost = false; else delete e.ghost; }
       if ('over' in c) { if (c.over) e.over = true; else delete e.over; }
       if (Object.keys(e).length) state.edits.set(key, e); else state.edits.delete(key);
     }
@@ -745,7 +778,7 @@
   // remove notes from the score: inserted ones are dropped, detected ones hidden
   function removeEvents(evs) {
     for (const ev of evs) {
-      if (ev.src.added) {
+      if (ev.src.added && !ev.src.given) {
         state.added = state.added.filter(a => a.id !== ev.src.id);
         const k = editFor(ev.src);
         if (k !== null) state.edits.delete(k);
@@ -816,7 +849,7 @@
   function updateEditsBar() {
     if (state.selection && state.selection.size) state.restSel = null; // notes and a rest are never both selected
     const nb = ownBarlines();
-    const n = state.edits.size + state.added.length + nb, sel = state.selection ? state.selection.size : 0;
+    const n = state.edits.size + state.added.filter(a => !isGiven(a)).length + nb, sel = state.selection ? state.selection.size : 0;
     $('edits-count').textContent = (n ? n + ' edit' + (n > 1 ? 's' : '') : 'No edits') +
       (sel ? ` · ${sel} selected (3/4/5/6 eighth/quarter/half/whole, ↑/↓ semitone, Ctrl+↑/↓ octave, Q/E snap, Delete removes)`
         : state.restSel != null && state.result && activeRest() ? ' · rest selected (3/4/5/6 or Alt+←/→ set its length)'
@@ -827,11 +860,11 @@
   }
   $('undo-edit').onclick = undoEdit;
   $('clear-edits').onclick = () => {
-    const n = state.edits.size + state.added.length + ownBarlines();
+    const n = state.edits.size + state.added.filter(a => !isGiven(a)).length + ownBarlines();
     if (!n || !confirm('Remove all ' + n + ' edits (including inserted notes and moved barlines)?')) return;
     state.undo.push(snapshot());
     state.edits = new Map();
-    state.added = [];
+    state.added = state.added.filter(isGiven); // (as they are in the file)
     state.barlines = {};
     if (syncPoints()) { state.lead = null; state.seed = []; seedBarlines(); }
     commitEdits();
@@ -1055,7 +1088,9 @@
       if (Object.keys(state.barlines).length) b = pinBarlines(b, state.barOrigin, p, bpm);
     }
     // swing feel: where the off-beat attacks actually fall within the beat
-    if (p.swingPos === null) p.swingPos = estimateSwing(tr.notes, b);
+    if (p.swingPos === null) p.swingPos = estimateSwing(tr.notes.filter(n => !n.given), b);
+    tr.notes = placeGiven(tr.notes, b, p);
+    if (state.given && synced) p.givenTicks = [state.given.from, state.given.to].map(q => Math.round((state.lead + q) * NT.TPB));
     const chart = state.chart;
     let notes = tr.notes, opts = {}, place = null, chartInfo = '', chartStartBar = null, fit = null, gridEdits = [];
     if (chart) {
@@ -1156,38 +1191,81 @@
     score.measures.forEach((m, k) => { if (m.chorus) at.push({ n: m.chorus.n, from: k }); });
     if (!at.length) return score.measures.map((_, k) => ({ n: k + 1, from: k, to: k + 1 }));
     at.forEach((c, i) => { c.to = i + 1 < at.length ? at[i + 1].from : n; });
-    at[0].from = 0; // (an intro goes with the first chorus)
+    const last = at[at.length - 1], once = state.chart && !params.chartLoop ? last.from + Math.ceil(state.chart.totalBeats / score.bpb) : n;
+    if (once < last.to) { at.push({ n: last.n + 1, label: 'After', from: once, to: n }); last.to = once; } // (the form isn't repeated)
     return at;
   }
   const partKeys = score => (score.measures.some(m => m.chorus) ? ['chorusFrom', 'chorusTo'] : ['barFrom', 'barTo']);
   function partOf(score) {
     const all = { from: 0, to: score.measures.length }, [a, b] = partKeys(score);
-    if (!PROJECT || !all.to || !params[b]) return all;
+    if (state.partFromFile && all.to) { // (first time: just the bars the file has)
+      state.partFromFile = false;
+      const bar = q => Math.round((state.lead + q - score.barStartBeat) / score.bpb);
+      if (b === 'barTo') { params.barFrom = bar(state.given.from) + 1; params.barTo = Math.min(all.to, bar(state.given.to)); }
+    }
+    if (!PROJECT || !all.to || !params[b]) return Object.assign(all, { body: 0, base: 0 });
     const list = partChoices(score), last = list.length - 1, i = list.findIndex(c => c.n >= params[a]), j = list.findIndex(c => c.n >= params[b]);
     const from = i < 0 ? last : i, to = j < 0 ? last : j;
-    return { from: list[from].from, to: list[Math.max(from, to)].to };
+    const body = list[from].from, part = { from: body, to: list[Math.max(from, to)].to, body, base: 0 };
+    if (params.intro !== 'hide' && hasIntro(score, list, body)) {
+      if (params.intro === 'bars' && introHeard(score)) part.from = part.body = 0;
+      else {
+        const n = introBars(score, body);
+        part.from = body - n;
+        part.rest = params.intro === 'rest' && n > 1;
+      }
+    }
+    // (a later chorus: the project shows the ones before it too, from the first)
+    part.base = standsAlone() ? part.from : Math.min(part.from, list[0].from);
+    return part;
   }
+  // Bars before the sheet's first. What was played there can be written down too, a
+  // pickup for instance, unless the notes came with a file (those bars are empty then).
+  const introHeard = score => partKeys(score)[0] === 'chorusFrom' && !state.given;
+  function hasIntro(score, list, body) {
+    if (list[0].from ? body !== list[0].from : partKeys(score)[0] === 'chorusFrom') return false; // (a later chorus: no intro)
+    return introHeard(score) ? body > 0 : introBars(score, body) > 0;
+  }
+  // how many of them are whole bars of the recording
+  function introBars(score, body) {
+    let k = 0;
+    while (k < body && score.beatMap.beatToTime(score.barStartBeat + k * score.bpb) - params.timingOffsetMs / 1000 < -0.1) k++;
+    return body - k;
+  }
+  // A part with nothing around it to show (no chords that go on, chorus after chorus) is
+  // a piece of its own: its bars count from 1, and the project shows no others.
+  const standsAlone = () => !!PROJECT && !(state.chart && params.chartLoop);
   function syncPart(score) {
     const list = PROJECT ? partChoices(score) : [], [a, b] = partKeys(score), part = state.part;
     $('part-bar').hidden = !list.length;
     if (!list.length) return;
     $('part-label').textContent = a === 'chorusFrom' ? 'Choruses' : 'Bars';
-    const now = [list.find(c => c.to > part.from), list.find(c => c.to >= part.to)];
+    const now = [list.find(c => c.to > part.body), list.find(c => c.to >= part.to)];
     [$('part-from'), $('part-to')].forEach((sel, k) => {
-      if (sel.options.length !== list.length || +sel.options[0].value !== list[0].n) sel.replaceChildren(...list.map(c => new Option(c.n, c.n)));
+      const key = list.map(c => c.label || c.n).join();
+      if (sel.dataset.key !== key) { sel.replaceChildren(...list.map(c => new Option(c.label || c.n, c.n))); sel.dataset.key = key; }
       sel.value = String(now[k].n);
       sel.onchange = () => {
         let from = +$('part-from').value, to = +$('part-to').value;
         if (from > to) { if (k) from = to; else to = from; }
-        const all = from === list[0].n && to === list[list.length - 1].n; // (then also what an edit adds later)
+        const all = !list[0].from && from === list[0].n && to === list[list.length - 1].n; // (then also what an edit adds later)
         params[a] = all ? 0 : from;
         params[b] = all ? 0 : to;
         saveParams();
         schedule();
       };
     });
-    const bars = part.to - part.from, whole = bars === score.measures.length;
-    $('part-note').textContent = whole ? `The whole recording, ${bars} bars` : `${bars} of ${score.measures.length} bars go in the sheet. Your corrections in the others are kept.`;
+    const intro = $('part-intro');
+    $('part-intro-bar').hidden = !hasIntro(score, list, part.body || list[0].from);
+    intro.value = params[b] ? params.intro : 'bars';
+    intro.onchange = () => {
+      params.intro = intro.value;
+      if (!params[b]) { params[a] = list[0].n; params[b] = list[list.length - 1].n; }
+      saveParams();
+      schedule();
+    };
+    const bars = part.to - part.body, whole = bars === score.measures.length, empty = part.body - part.from;
+    $('part-note').textContent = whole ? `The whole recording, ${bars} bars` : `${bars} of ${score.measures.length} bars go in the sheet${empty ? (part.rest ? `, after a rest of ${empty} bars` : `, after ${empty} empty bar${empty > 1 ? 's' : ''}`) : ''}. Your corrections in the others are kept.`;
   }
 
   // "@1:23" for every so many bars (params.timeEvery), counted from the bar each chorus
@@ -1222,6 +1300,7 @@
     // one cursor stop per written note/rest, in quarter beats from the chunk start
     const st = [];
     for (let mi = from; mi < to; mi++) {
+      if (mi < state.part.body) { st.push((mi - from) * sc.bpb); continue; } // (empty)
       for (const it of sc.measures[mi].items) st.push(((mi - from) * sc.bpb * NT.TPB + it.start) / NT.TPB);
     }
     return st;
@@ -1353,11 +1432,13 @@
     const sc = state.result.score;
     const n = state.part.to;
     const want = [];
-    for (let from = state.part.from; from < n; from += CHUNK_BARS) {
-      const to = Math.min(n, from + CHUNK_BARS), times = [];
-      for (let k = from; k < to; k++) if (state.xmlMeta.times[k]) times.push([k - from, state.xmlMeta.times[k]]);
-      const xml = NT.toMusicXML(sc, state.xmlParams, state.xmlMeta, { from, to }, state.part);
-      want.push({ from, to, times, xml, key: xml + JSON.stringify(times) });
+    const { rest, body } = state.part;
+    for (let from = state.part.from, to; from < n; from = to) {
+      const long = rest && from < body, times = [];
+      to = long ? body : Math.min(n, from + CHUNK_BARS);
+      if (!long) for (let k = from; k < to; k++) if (state.xmlMeta.times[k]) times.push([k - from, state.xmlMeta.times[k]]);
+      const xml = NT.toMusicXML(sc, state.xmlParams, state.xmlMeta, { from, to: long ? from + 1 : to, long }, state.part);
+      want.push({ from, to, long, times, xml, key: xml + (long ? to - from : '') + JSON.stringify(times) });
     }
     if (!chunks.length) sheetEl.innerHTML = '';
     while (chunks.length > want.length) chunks.pop().div.remove();
@@ -1374,7 +1455,7 @@
       }
       c.from = w.from;
       c.to = w.to;
-      c.stamps = chunkStamps(sc, w.from, w.to);
+      c.stamps = w.long ? [0] : chunkStamps(sc, w.from, w.to);
       if (!force && c.xml === w.key) continue;
       try {
         if (!c.osmd) c.osmd = newOsmd(c.div, i === 0);
@@ -1384,7 +1465,14 @@
         const R = c.osmd.EngravingRules;
         R.MinSkyBottomDistBetweenSystems = w.times.length ? 4 : SKY_DIST;
         if (i) R.PageTopMargin = w.times.length ? 3 : 1;
+        R.FixedMeasureWidth = !!w.long;
+        R.FixedMeasureWidthFixedValue = 24;
+        R.StretchLastSystemLine = !w.long;
         c.osmd.render();
+        if (w.long) {
+          const g = c.osmd.GraphicSheet.MeasureList[0][0], at = g.PositionAndShape, unit = 10 * (c.osmd.zoom || 1), x = at.AbsolutePosition.x * unit;
+          drawLongRest(c.div.querySelector('svg'), { x0: x + (g.beginInstructionsWidth || 0) * unit, x1: x + at.Size.width * unit, y: at.AbsolutePosition.y * unit, sp: unit, n: w.to - w.from, color: '#000' });
+        }
         drawTimes(c, w.times);
         c.xml = w.key;
         if (i === activeChunk) activeChunk = -1; // its cursor was reset by the redraw
@@ -1416,10 +1504,9 @@
   function moveSheetCursor(t) {
     if (!state.result || !chunks.length) return;
     const sc = state.result.score;
-    const part = state.part, beat = sc.beatMap.timeToBeat(t + params.timingOffsetMs / 1000) - sc.barStartBeat - part.from * sc.bpb;
-    const span = CHUNK_BARS * sc.bpb;
-    if ((part.from && beat < -0.02) || (part.to < sc.measures.length && beat >= (part.to - part.from) * sc.bpb)) { hideSheetCursor(); return; } // (not in the sheet)
-    const ci = Math.max(0, Math.min(chunks.length - 1, Math.floor(beat / span)));
+    const part = state.part, beat = sc.beatMap.timeToBeat(t + params.timingOffsetMs / 1000) - sc.barStartBeat;
+    if ((part.from && beat < part.from * sc.bpb - 0.02) || (part.to < sc.measures.length && beat >= part.to * sc.bpb)) { hideSheetCursor(); return; } // (not in the sheet)
+    const at = chunks.findIndex(c => beat < c.to * sc.bpb), ci = at < 0 ? chunks.length - 1 : at;
     const c = chunks[ci];
     if (!c || !c.osmd || c.xml === null || !c.stamps.length) return;
     if (ci !== activeChunk) {
@@ -1429,7 +1516,7 @@
       c.osmd.cursor.reset();
       cursorIdx = 0;
     }
-    const local = beat - ci * span;
+    const local = beat - c.from * sc.bpb;
     let lo = 0, hi = c.stamps.length - 1, target = 0;
     while (lo <= hi) {
       const mid = (lo + hi) >> 1;
@@ -1699,7 +1786,7 @@
         g.moveTo(x + 2, cy + r); g.lineTo(x + 2 + 2 * r, cy - r);
         g.stroke();
       }
-      if (ev.src.manual || dragging) {
+      if ((ev.src.given ? ev.src.touched : ev.src.manual) || dragging) {
         g.strokeStyle = COLORS.edited;
         g.lineWidth = 2;
         g.strokeRect(x + 1, Y(midi) + 1, Math.max(1, wd - 2), Math.max(1, rowH - 2));
@@ -1752,7 +1839,7 @@
       const at = k => X(sc.beatMap.beatToTime(sc.barStartBeat + k * sc.bpb) - off), w = roll.clientWidth;
       g.fillStyle = COLORS.bg;
       g.globalAlpha = 0.6;
-      if (state.part.from) g.fillRect(0, 0, Math.max(0, Math.min(w, at(state.part.from))), h);
+      if (state.part.body) g.fillRect(0, 0, Math.max(0, Math.min(w, at(state.part.body))), h);
       if (state.part.to < sc.measures.length) { const x = Math.max(0, at(state.part.to)); if (x < w) g.fillRect(x, 0, w - x, h); }
       g.globalAlpha = 1;
     }
@@ -2948,7 +3035,7 @@
   function work() {
     const base = startParams(), p = {};
     for (const k in params) if (k in DEFAULTS && params[k] !== base[k]) p[k] = params[k];
-    return { params: p, edits: Array.from(state.edits.entries()), added: state.added, barlines: state.barlines, barOrigin: state.barOrigin, lead: state.lead, seed: state.seed };
+    return { params: p, edits: Array.from(state.edits.entries()), added: state.added, barlines: state.barlines, barOrigin: state.barOrigin, lead: state.lead, seed: state.seed, ...(state.given ? { given: state.given } : {}) };
   }
   // the score, where each bar of the recording is, and which of them are in the score
   function written() {
@@ -2959,8 +3046,10 @@
       const t = Math.round((sc.beatMap.beatToTime(sc.barStartBeat + k * sc.bpb) - off) * 1000) / 1000;
       if (!sync.length || t > sync[sync.length - 1].t) sync.push({ q: k * sc.bpb, t });
     }
-    const { from, to } = state.part, n = sc.measures.length;
-    return { xml: state.xml, sync, part: from || to < n ? { from, bars: n, beats: sc.bpb } : null };
+    // (counted from the bar numbered 1; nothing is shown before that)
+    const { from, to, base } = state.part, n = standsAlone() ? to : sc.measures.length;
+    return { xml: state.xml, sync: sync.filter(s => s.q >= base * sc.bpb && s.q <= n * sc.bpb).map(s => ({ q: s.q - base * sc.bpb, t: s.t })),
+      part: from > base || to < n ? { from: from - base, bars: n - base, beats: sc.bpb } : null };
   }
   $('chart-input').onchange = e => { if (e.target.files[0]) loadChart(e.target.files[0]); e.target.value = ''; };
   const isChartFile = f => /\.(musicxml|xml|mxl)$/i.test(f.name);
