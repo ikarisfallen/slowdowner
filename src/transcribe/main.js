@@ -88,7 +88,7 @@ async function openProject(song, stem) {
   if (!saved && work?.given && !kept && added && !older) instead = cfg; // (begun from it, not saved yet)
   else if (!saved && (older || !edited) && !kept && added && sync) {
     try { given = fileNotes(await scoreText(added)); } catch (e) { console.warn('No notes:', e.message); }
-    if (given && confirm(`“${cfg.name}” already has notes. Start from them?\n\nOK: they go in where you lined them up, and when you save, this transcription takes the place of that file in the project.${older && edited ? ' Corrections you made here before and haven’t saved are lost.' : ''}\n\nCancel: ${older && edited ? 'go on with the corrections you made here before and haven’t saved' : 'write down all notes from the recording'}.`)) {
+    if (given && confirm(`“${cfg.name}” already has notes. Start from them?\n\nOK: they go in where you lined them up, and when you save, this notation takes the place of that file in the project.${older && edited ? ' Corrections you made here before and haven’t saved are lost.' : ''}\n\nCancel: ${older && edited ? 'go on with the corrections you made here before and haven’t saved' : 'write down all notes from the recording'}.`)) {
       instead = cfg;
       work = null;
       if (!chart?.sync) given.keep = { sync, tempo };

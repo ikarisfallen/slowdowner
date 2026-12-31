@@ -66,7 +66,7 @@ export function keepFiles(files, before, next) {
 // that is exported. `notes`: whether the project's own file (id null) has notes in
 // it, or only chords (null: not known yet).
 export function sheetName(cfg, id, notes = null) {
-  if (id) return cfg?.stem === null ? 'Chords' : `${cfg?.name || 'Notes'} transcription`;
+  if (id) return cfg?.stem === null ? 'Chords' : `${cfg?.name || 'Notes'} notation`;
   const part = / - ((?:.+ )?(?:chords|head|bassline|solo))$/i.exec(cfg?.name || '')?.[1];
   return part ? part[0].toUpperCase() + part.slice(1) : notes === false ? 'Chords' : 'Added sheet';
 }

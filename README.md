@@ -36,7 +36,7 @@ Slowdowner or Music Speed Changer.
   chords, head, basslines, solos. *Add…* takes a MusicXML file instead.
 - **One sheet per project**: line the chords up with the recording (*Sync*, then *Done*) and they become the
   project's own sheet: the form once, short enough to print. On screen it goes on, chorus after chorus, to the
-  end of the recording. Transcribing writes the notes into that same sheet, only the choruses you pick, and
+  end of the recording. Notating writes the notes into that same sheet, only the choruses you pick, and
   *Export* gives it as one MusicXML file; along the recording the other choruses show just their chords.
   *Score | Chords* over the music only changes how it is shown: the staff, or an even grid of just the chords
   (up to 16 bars to a line, with its own bars-per-line setting). *Replace chords…* puts other chords in; the
@@ -45,7 +45,7 @@ Slowdowner or Music Speed Changer.
 - **Lines that stay in step**: every line of the sheet music starts on a multiple of *Bars per line*. Where the
   bars are too crowded for that, that stretch is halved, and the next line is in step again.
 - **Count-in**: with a loop on, four beats before the first time through and before every repeat.
-- **Notes written from the sound** (on a computer): *Transcribe* next to the sheet music takes one stem (the
+- **Notes written from the sound** (on a computer): *Notate* next to the sheet music takes one stem (the
   bass, or another that plays one note at a time), writes down its notes with the project's chords and sync
   points, and lets you correct them. *Choruses* (without chords: *Bars*) picks what goes in the sheet: a new
   one starts with the first chorus, and corrections in the others are kept. *Before bar 1* says what becomes
@@ -55,7 +55,7 @@ Slowdowner or Music Speed Changer.
   heard in those bars, only those bars go in the sheet, and saving puts it in the file's place. Without
   chords that go on to the end of the track, the project then shows just those bars too. A second stem gets
   a sheet of its own with the same chords; buttons over the music then switch between the two. *Time in the
-  recording* (Parameters, Notation) writes a small `@1:23` above every so many bars.
+  recording* (Parameters, Sheet layout) writes a small `@1:23` above every so many bars.
 
 ## Sound engine
 
@@ -95,7 +95,7 @@ Slowdowner/
     Happy People_bass_split_by_lalalai.mp3       its stems …
     Happy People_no_bass_split_by_lalalai.mp3
     project.json                   markers, loops, settings, pinned, which sheet music
-    Happy People (Bass transcription).musicxml   its sheet (“Chords” while it has no notes yet)
+    Happy People (Bass notation).musicxml        its sheet (“Chords” while it has no notes yet)
   So What/
     So What.mp3                    … or one file for the whole song
     project.json
@@ -111,10 +111,10 @@ Slowdowner/
   moves the files (nothing is copied or deleted), after saving the old settings file under another name. Files Slowdowner
   didn't upload itself need Google's leave to be moved; it is asked for that once and not kept.
 - Versions before projects only see loose files: open the new version on every device before making folders.
-- The project's sheet is a file in the folder, `<project> (Bass transcription).musicxml`, one more per further stem
+- The project's sheet is a file in the folder, `<project> (Bass notation).musicxml`, one more per further stem
   (`settings.sheets`; see `src/sheets.js`). project.json also holds the edits made by hand and the chords, one
   time through the form (`chart`), so they can be
-  taken up again on any computer. Two devices' transcriptions are merged one by one, never overwritten whole.
+  taken up again on any computer. Two devices' notation is merged one by one, never overwritten whole.
 - Deleting a project puts its folder in Drive's bin (30 days).
 
 ## Cloud sync (Google Drive)
@@ -145,7 +145,7 @@ Scopes are `drive.readonly` (to see files you put there yourself, and the songbo
 - `src/sheets.js` — a project's sheets, and which is on show. `src/onesheet.js` puts the bars that
   aren't in the file around those that are, for show, and other chords in a sheet that has notes.
 - `src/chordgrid.js` — draws a sheet that has only chords.
-- `transcribe.html`, `src/transcribe/` — the transcriber, a page of its own. `main.js` ties it to the
+- `transcribe.html`, `src/transcribe/` — the notation page (Notate). `main.js` ties it to the
   project; the rest came from the Bassline Transcriber (plain scripts on `window.BT`). Opened without a
   project it takes files, as it always did.
 - `src/db.js` — IndexedDB: songs (with the original audio blob), saved loops,

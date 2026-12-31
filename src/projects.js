@@ -243,10 +243,11 @@ export async function readDrive(openId, onStep = () => {}) {
     for (const s of sheetsOf(now)) {
       if (now.sheetFiles?.[s.id]?.blob && await gone(s.driveFileId)) { await db.patchSheetFile(song.id, s.id, { dirty: true }); lib.lost = true; }
     }
-    // Names from before they said which sheet it is: "(sheet music)", and "(Bass)" for a transcription
+    // Names from before they said which sheet it is: "(sheet music)", and "(Bass)" or
+    // "(Bass transcription)" for "(Bass notation)"
     // (and one from when it had only chords, or has only chords again)
     for (const f of p.scores) {
-      const x = sheetsOf(now).find((s) => s.driveFileId === f.id), end = x ? (f.name.endsWith(` (${x.name}).musicxml`) ? ` (${x.name}).musicxml` : / \((?:Chords|sheet music|Added sheet|[^()]+ transcription)\)\.musicxml$/.exec(f.name)?.[0]) : f.id === chords && / \(sheet music\)\.\w+$/.exec(f.name)?.[0];
+      const x = sheetsOf(now).find((s) => s.driveFileId === f.id), end = x ? (f.name.endsWith(` (${x.name}).musicxml`) ? ` (${x.name}).musicxml` : / \((?:Chords|sheet music|Added sheet|[^()]+ (?:transcription|notation))\)\.musicxml$/.exec(f.name)?.[0]) : f.id === chords && / \(sheet music\)\.\w+$/.exec(f.name)?.[0];
       if (!f.isAppAuthorized || !end || !f.name.endsWith(end) || (!x && !now.scoreBlob)) continue;
       const name = sheetFileName(f.name.slice(0, -end.length), sheetName(x || now.settings.score, x?.id, x ? null : await hasNotes(now.scoreBlob)), f.name.split('.').pop());
       if (name === f.name) continue;

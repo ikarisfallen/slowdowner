@@ -3,14 +3,14 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Transcriber · Slowdowner</title>
+  <title>Notation · Slowdowner</title>
   <meta name="theme-color" content="#0f1116">
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 </head>
 <body>
   <header class="topbar">
     <a class="btn" id="back-btn" href="./">← Slowdowner</a>
-    <h1 id="page-title">Transcriber</h1>
+    <h1 id="page-title">Notation</h1>
     <label class="btn primary" for="file-input" data-files>Load audio…</label>
     <input id="file-input" type="file" accept="audio/*,.mp3,.wav,.flac,.m4a,.ogg" hidden>
     <label class="btn" for="chart-input" data-files title="MusicXML lead sheet with chord symbols (.musicxml, .xml, .mxl)">Load chord chart…</label>
@@ -41,9 +41,9 @@
         <label class="vol">Original <input id="vol-orig" type="range" min="0" max="1" step="0.01" value="0.9"></label>
         <label class="check" title="Play the bass recording an octave higher (timing unchanged), to hear its pitch clearly"><input id="orig-8va" type="checkbox"> 8va</label>
         <label class="check mute" title="Mute the bass recording (Ctrl+1 or Alt+1)"><input id="mute-orig" type="checkbox"> Mute</label>
-        <label class="vol">Transcription synth <input id="vol-synth" type="range" min="0" max="1" step="0.01" value="0.5"></label>
-        <label class="check" title="Play the transcription synth an octave higher, so it stands apart from the bass"><input id="synth-8va" type="checkbox"> 8va</label>
-        <label class="check mute" title="Mute the transcription synth (Ctrl+2 or Alt+2)"><input id="mute-synth" type="checkbox"> Mute</label>
+        <label class="vol">Notation synth <input id="vol-synth" type="range" min="0" max="1" step="0.01" value="0.5"></label>
+        <label class="check" title="Play the notation synth an octave higher, so it stands apart from the bass"><input id="synth-8va" type="checkbox"> 8va</label>
+        <label class="check mute" title="Mute the notation synth (Ctrl+2 or Alt+2)"><input id="mute-synth" type="checkbox"> Mute</label>
         <label class="vol" title="Eighth-note stab on each chord change (needs a chord chart)">Chords <input id="vol-chords" type="range" min="0" max="1" step="0.01" value="0.5"></label>
         <label class="vol" title="The reference track (full song, drum or no-bass stem), for context">Track <input id="vol-track" type="range" min="0" max="1" step="0.01" value="0.6" disabled></label>
         <label class="check mute" title="Mute the reference track (Ctrl+3 or Alt+3)"><input id="mute-track" type="checkbox"> Mute</label>
@@ -83,7 +83,7 @@
           <select id="part-intro"><option value="hide">Hidden</option><option value="rest">One long rest</option><option value="bars">Full bars</option></select></label>
         <span id="part-note" class="muted" role="status"></span>
       </div>
-      <div class="sheet"><div id="sheet"><div class="placeholder">Load an isolated bass track to see the transcription.</div></div></div>
+      <div class="sheet"><div id="sheet"><div class="placeholder">Load an isolated bass track to see the notation.</div></div></div>
     </section>
     <aside class="params" id="params"></aside>
   </main>

@@ -407,8 +407,8 @@ function render() {
     </div>
     <div class="control scorectl transcribectl">
       <span class="muted scorectl-label" id="transcribeLabel">Write down the notes of</span>
-      <select id="transcribeStem" class="eqselect" aria-label="Stem to transcribe"></select>
-      <button class="btn" id="transcribeGo" title="Opens the transcriber: it writes the notes from the sound, you correct them and save them in this project">Transcribe</button>
+      <select id="transcribeStem" class="eqselect" aria-label="Stem to notate"></select>
+      <button class="btn" id="transcribeGo" title="Opens the notation page: it writes the notes from the sound, you correct them and save them in this project">Notate</button>
     </div>
     <label class="scoreopt hidden" id="scoreFormOpt"><input type="checkbox" id="scoreForm" /> Keep the form going to the end of the track (empty bars with the chords)</label>
     <label class="scoreopt hidden" id="scoreDegOpt"><input type="checkbox" id="scoreDeg" /> Chord degrees under the notes</label>
@@ -2362,7 +2362,7 @@ function syncSheetSeg() {
     b.classList.toggle('on', id === scoreId());
     b.setAttribute('aria-pressed', String(id === scoreId()));
     b.setAttribute('aria-label', name);
-    const [, short, rest] = /^(.*?)( sheet| transcription)?$/.exec(name), more = document.createElement('span');
+    const [, short, rest] = /^(.*?)( sheet| notation)?$/.exec(name), more = document.createElement('span');
     more.className = 'more'; // (left out on a phone; the row below the music has the whole name)
     more.textContent = rest || '';
     b.append(short, more);
@@ -2400,7 +2400,7 @@ function syncTranscribe() {
   const done = had.some((s) => s.stem === sel.value), whole = every.length < 2, name = one && !whole ? list[0].name.replace(/^[A-Z][a-z]*$/, (w) => w.toLowerCase()) : '';
   sel.classList.toggle('hidden', one);
   $('#transcribeLabel').classList.toggle('hidden', one);
-  $('#transcribeGo').textContent = done ? `Edit the ${name && `${name} `}transcription` : name ? `Transcribe the ${name}` : whole ? 'Transcribe the whole recording' : 'Transcribe';
+  $('#transcribeGo').textContent = done ? `Edit the ${name && `${name} `}notation` : name ? `Notate the ${name}` : whole ? 'Notate the whole recording' : 'Notate';
 }
 async function openTranscriber() {
   const song = state.song, cfg = song.settings?.score;
@@ -2408,7 +2408,7 @@ async function openTranscriber() {
   await keepSync?.();
   // (a file with notes is what the transcriber starts from, once it is known where they are)
   if (cfg && !cfg.sync?.length && !sheets.sheetsOf(song).length && await sheets.hasNotes(song.scoreBlob)) {
-    if (confirm(`“${cfg.name}” has notes, but it isn’t lined up with the recording yet, so the transcriber can’t use them.\n\nOK: line it up now, then press Transcribe again.\n\nCancel: write down all notes from the recording instead.`)) {
+    if (confirm(`“${cfg.name}” has notes, but it isn’t lined up with the recording yet, so they can’t be used yet.\n\nOK: line it up now, then press Notate again.\n\nCancel: write down all notes from the recording instead.`)) {
       toggleScoreSync(true);
       $('#scoreWrap').scrollIntoView({ block: 'nearest' });
       return;
@@ -2639,7 +2639,7 @@ async function removeScore() {
   if (id) {
     const keep = onlyNotes(), name = sheets.sheetName(cfg, id);
     if (!confirm(cfg.stem === null ? 'Remove the chords from this song? Where the bars are is remembered for the next sheet music you add.'
-      : `Delete the notes of the ${name}? What was transcribed and corrected is lost.${keep ? ' The chords stay.' : ''}`)) return;
+      : `Delete the notes of the ${name}? What was written down and corrected is lost.${keep ? ' The chords stay.' : ''}`)) return;
     if (cfg.stem !== null) await db.setSheetDraft(song.id, cfg.stem, null);
     if (keep) {
       const chart = { ...cfg.chart, sync: truePoints(cfg.chart.sync, cfg.sync) };

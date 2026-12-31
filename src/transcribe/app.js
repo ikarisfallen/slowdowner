@@ -83,7 +83,7 @@ import { drawLongRest } from '../longrest.js';
         ['sixteenth', '16th'], ['eighth', '8th'], ['quarter', 'Quarter']],
         hint: 'Nothing in the score starts or ends finer than this: notes move to the nearest step, notes that land together merge. Triplet 8ths are kept at 8th; Quarter straightens them too.' },
       { key: 'readable', label: 'Readable rhythm (simplify for reading)', type: 'check', def: true,
-        hint: 'Writes intended rhythms: late notes snap back to the beat, triplets only for real triplet figures, round note lengths instead of tie chains, short glitches removed. Off = literal transcription.' },
+        hint: 'Writes intended rhythms: late notes snap back to the beat, triplets only for real triplet figures, round note lengths instead of tie chains, short glitches removed. Off = exactly as it was heard.' },
       { key: 'swingPos', label: 'Swing "and" position', min: 0.5, max: 0.75, step: 0.01, def: null, auto: true,
         fmt: v => Math.round(v * 100) + '% of beat',
         hint: 'Where the swung "and" falls: 0.50 = straight, 0.67 = triplet swing. Auto measures it from the off-beat notes (fast tempos swing lighter). Upbeats near here are written as 8ths.' },
@@ -95,7 +95,7 @@ import { drawLongRest } from '../longrest.js';
       { key: 'chartAlign', label: 'Alignment', type: 'select', def: 'auto', options: [
         ['auto', 'Auto (best chord fit, sets barlines)'], ['manual', 'Manual']] },
       { key: 'chartStartBar', label: 'Chart bar 1 at score bar', min: -16, max: 64, step: 1, def: 1,
-        hint: 'Manual alignment: which bar of the transcription the chart starts on. 0 or below = the chart starts before the first bar (the recording begins partway into the form).' },
+        hint: 'Manual alignment: which bar of the notation the chart starts on. 0 or below = the chart starts before the first bar (the recording begins partway into the form).' },
       { key: 'chartOffsetBeats', label: 'Chart offset', min: -8, max: 8, step: 1, def: 0,
         fmt: v => (v > 0 ? '+' : '') + v + ' beat' + (Math.abs(v) === 1 ? '' : 's') + (v > 0 ? ' later' : v < 0 ? ' earlier' : ''),
         hint: 'Move the chart (and the barlines with it) by whole beats, on top of the Auto or Manual alignment. Positive = later.' },
@@ -117,7 +117,7 @@ import { drawLongRest } from '../longrest.js';
       { key: 'showDegrees', label: 'Show chord degrees under the notes', type: 'check', def: true,
         hint: 'Each note\u2019s scale degree relative to the chord symbol (1, ♭3, 5, ♭7, 9 …), in the piano roll, the sheet and the export.' },
     ] },
-    { group: 'Notation', items: [
+    { group: 'Sheet layout', items: [
       { key: 'timeEvery', label: 'Time in the recording', min: 0, max: 32, step: 1, def: 0,
         fmt: v => (v ? 'every ' + (v === 1 ? 'bar' : v + ' bars') : 'off'),
         hint: 'Writes a small @1:23 above every so many bars, in the score and the export: how far into the audio file that bar starts. Counted from the start of each chorus. 0 = off.' },

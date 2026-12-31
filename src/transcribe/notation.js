@@ -644,7 +644,7 @@
     if (from === first) L.push(`  <work><work-title>${esc(meta.title || 'Bassline')}</work-title></work>`);
     L.push('  <identification>');
     L.push('    <creator type="composer"></creator>');
-    L.push('    <encoding><software>Bassline Transcriber</software>' +
+    L.push('    <encoding><software>Slowdowner</software>' +
       `<encoding-date>${new Date().toISOString().slice(0, 10)}</encoding-date></encoding>`);
     L.push('  </identification>');
     L.push('  <part-list>');
