@@ -205,7 +205,7 @@ async function openProject(song, stem) {
     }
   };
   toDrive.onclick = async () => {
-    try { if (!drive.isConnected()) await drive.connect({ interactive: false }); } catch (e) { note.textContent = `Saved on this computer. Google Drive: ${e.message}`; return; }
+    try { if (!drive.isConnected()) await drive.connect(); } catch (e) { note.textContent = `Saved on this computer. Google Drive: ${e.message}`; return; }
     await send();
   };
   // Ctrl+S

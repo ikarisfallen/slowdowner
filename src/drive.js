@@ -9,6 +9,7 @@
 const CLIENT_ID_KEY = 'gdrive_client_id';
 const FOLDER_KEY = 'gdrive_folder_id';
 const TOKEN_KEY = 'gdrive_token';
+const ACCOUNT_KEY = 'gdrive_account'; // (which account was connected, so Google needn't ask)
 const FOLDER_NAME = 'Slowdowner';
 const MANIFEST_NAME = 'slowdowner-library.json';
 // drive.readonly lets the app SEE audio files you drop into the folder yourself;
@@ -67,9 +68,11 @@ export function loadGis() {
   });
 }
 
-// interactive=true shows the account/consent prompt; false attempts a silent
-// refresh (used when a cached session already granted access).
-export async function connect({ interactive = true } = {}) {
+// Google asks for the account and the permission only when it has to: the first time,
+// and after disconnecting. After that its window closes by itself. (It does open one,
+// so this has to come from a tap.)
+const account = () => { try { return localStorage.getItem(ACCOUNT_KEY) || ''; } catch { return ''; } };
+export async function connect() {
   const clientId = getClientId();
   if (!clientId) throw new Error('Set your Google Client ID first');
   await loadGis();
@@ -77,16 +80,18 @@ export async function connect({ interactive = true } = {}) {
     tokenClient = window.google.accounts.oauth2.initTokenClient({
       client_id: clientId,
       scope: SCOPE,
+      ...(account() ? { login_hint: account() } : {}),
       callback: (resp) => {
         if (resp.error) { reject(new Error(resp.error)); return; }
         accessToken = resp.access_token;
         tokenExpiry = Date.now() + (resp.expires_in - 60) * 1000;
         storeToken();
+        if (!account()) about().then((a) => a.user?.emailAddress && localStorage.setItem(ACCOUNT_KEY, a.user.emailAddress)).catch(() => {});
         resolve(resp);
       },
       error_callback: (err) => reject(new Error(err?.type || 'sign-in cancelled')),
     });
-    tokenClient.requestAccessToken({ prompt: interactive ? 'consent' : '' });
+    tokenClient.requestAccessToken({ prompt: '' });
   });
 }
 
@@ -97,11 +102,12 @@ export function disconnect() {
     }
   } catch {}
   clearToken();
+  try { localStorage.removeItem(ACCOUNT_KEY); } catch {} // (another one can be picked)
 }
 
 async function ensureToken() {
   if (isConnected()) return accessToken;
-  await connect({ interactive: false });
+  await connect();
   return accessToken;
 }
 

@@ -335,7 +335,7 @@ function render() {
       <button class="btn rwbtn tbtn" id="rewind" title="Back 1 second">${ICON_REWIND}</button>
       <button class="btn tbtn" id="gradeRec" title="Record a take: counts in, then records you playing along" aria-label="Record a take">${ICON_RECORD}</button>
       <button class="playbtn-sm tbtn" id="playBtn" title="Play/pause (with your take, if there is one)" aria-label="Play/Pause">${ICON_PLAY}${ICON_PAUSE}</button>
-      <button class="btn tbtn" id="countIn" title="4-beat count-in when you play a loop, and each time it starts again" aria-label="4-beat count-in">${ICON_METRONOME}<span class="countin-beat mono hidden" id="countInBeat"></span></button>
+      <button class="btn tbtn" id="countIn" title="4-beat count-in when you press play, and each time a loop starts again" aria-label="4-beat count-in">${ICON_METRONOME}<span class="countin-beat mono hidden" id="countInBeat"></span></button>
     </div>
     <div class="transportrow markerrow">
       <button class="btn tbtn" id="prevMarker" title="Previous marker (,) — moves the loop when a marker loop is on">◀</button>
@@ -895,21 +895,22 @@ function applyEngineParams() {
   state.engine.setPitch(state.pitch);
   const l = state.loopOn && state.draftLoop ? state.draftLoop : null;
   // (with the count-in the app does the looping itself, see below)
-  state.engine.setLoop(l && !countInWanted() ? l.start : null, l && !countInWanted() ? l.end : null);
+  state.engine.setLoop(l && !countInLoops() ? l.start : null, l && !countInLoops() ? l.end : null);
   state.eqChain?.apply(state.eq);
 }
 
 // ---------- count-in ----------
-// Optional (on by default, per device): with a loop on, Play counts in first (see
-// togglePlay), and when the loop comes round, pause at its end, click four beats at the music's tempo there (from the synced sheet
+// Optional (on by default, per device): Play counts in first (see togglePlay), and
+// when a loop comes round, pause at its end, click four beats at the music's tempo there (from the synced sheet
 // music, else its tempo marking, else 120 BPM; at the current speed), then
 // start the loop again on what would be beat 5. Only while the app is on
 // screen (in the background timers run late; the loop is seamless there).
 let countInOn = localStorage.getItem('countInOn') !== '0';
 const countIn = { active: false, timers: [], oscs: [], until: 0 };
 function countInWanted() {
-  return countInOn && state.loopOn && !!state.draftLoop && document.visibilityState === 'visible';
+  return countInOn && document.visibilityState === 'visible';
 }
+const countInLoops = () => countInWanted() && state.loopOn && !!state.draftLoop;
 // One beat (s, at the current speed) at song time `from`.
 function countInBeat(from) {
   const sc = state.score;
@@ -962,7 +963,7 @@ function startCountIn(from = state.draftLoop?.start) {
     if (!state.playing || !state.engine) return;
     countIn.until = performance.now() + 1000 * (lat + 0.1); // (heardPosition: no loop-wrap mapping yet)
     state.engine.play();
-    grader.started(ctx.currentTime + 0.02, from); // (the engine starts 20 ms ahead)
+    grader.started(ctx.currentTime + 0.02, countIn.from); // (the engine starts 20 ms ahead)
   }, startIn * 1000));
 }
 function cancelCountIn() {
@@ -976,9 +977,17 @@ function cancelCountIn() {
   $('#countInBeat').classList.add('hidden');
   $('#countIn').classList.remove('counting');
 }
+// The count-in is switched off, or the app leaves the screen, while it counts: play now.
+function skipCountIn() {
+  if (!countIn.active) return;
+  cancelCountIn();
+  if (!state.playing || !state.engine) return;
+  state.engine.play();
+  grader.started(state.audioCtx.currentTime + 0.02, countIn.from);
+}
 // Called every frame while playing: start the count-in when the loop's end is heard.
 function checkCountIn() {
-  if (countIn.active || !countInWanted() || !state.engine) return;
+  if (countIn.active || !countInLoops() || !state.engine) return;
   const L = state.draftLoop, raw = state.engine.getPosition();
   if (raw < L.start) return; // (an intro before the loop plays into it)
   const lat = state.engine.latency || 0;
@@ -993,6 +1002,7 @@ let jumped = null; // the last one: { pos, at, until }
 function jumpTo(pos) {
   if (!state.engine) return;
   state.engine.seek(pos);
+  if (countIn.active) countIn.from = pos; // (it starts there)
   const now = performance.now();
   jumped = { pos, at: now, until: now + 1000 * ((state.engine.latency || 0) + outputDelay() + 0.1) };
   wave.release();
@@ -1135,7 +1145,7 @@ function heardPosition() {
   // just after a jump: from there on (not the end of the loop, nor where it was before)
   if (jumped && now < jumped.until) return Math.max(jumped.pos, Math.min(t, jumped.pos + ((now - jumped.at) / 1000) * state.speed));
   const loop = state.loopOn ? state.draftLoop : null;
-  if (now < countIn.until) return loop ? Math.max(countIn.from, t) : t; // (just after a count-in: where it starts)
+  if (now < countIn.until) return Math.max(countIn.from, t); // (just after a count-in: where it starts)
   if (loop && raw >= loop.start && t < loop.start && loop.end > loop.start) return Math.max(loop.start, loop.end - (loop.start - t));
   return t;
 }
@@ -2970,7 +2980,7 @@ async function connectDrive() {
   if (!drive.getClientId()) { toast('Paste your Google Client ID first'); return; }
   updateSyncStatus('Signing in…', true);
   try {
-    await drive.connect({ interactive: true });
+    await drive.connect();
     updateSyncUi();
     await syncNow();
   } catch (e) {
@@ -3244,7 +3254,7 @@ function wireShell() {
   document.addEventListener('visibilitychange', maybeAutoSync);
   // count-in: off screen the engine loops on its own again (and back on screen, the app does)
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState !== 'visible') { grader.interrupt('the app went to the background'); cancelCountIn(); }
+    if (document.visibilityState !== 'visible') { grader.interrupt('the app went to the background'); skipCountIn(); }
     applyEngineParams();
   });
   const showCountIn = () => { $('#countIn').classList.toggle('on', countInOn); $('#countIn').setAttribute('aria-pressed', String(countInOn)); };
@@ -3253,7 +3263,7 @@ function wireShell() {
     countInOn = !countInOn;
     localStorage.setItem('countInOn', countInOn ? '1' : '0');
     showCountIn();
-    if (!countInOn) cancelCountIn();
+    if (!countInOn) skipCountIn();
     applyEngineParams();
   };
   window.addEventListener('focus', maybeAutoSync);

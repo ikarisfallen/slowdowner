@@ -141,7 +141,9 @@ export class ScoreView {
       if (hit) this.onTap?.(this._out(hit));
     });
     host.addEventListener('pointercancel', drop);
-    host.addEventListener('lostpointercapture', drop);
+    // (a finger starts out captured by what it touched, which loses it to the host as the drag
+    // begins: only the host losing it ends the drag)
+    host.addEventListener('lostpointercapture', (e) => { if (e.target === host) drop(); });
     // the mouse wheel / trackpad
     host.addEventListener('wheel', (e) => {
       if (!this._anchor || Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
