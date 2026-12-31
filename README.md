@@ -50,7 +50,7 @@ Slowdowner or Music Speed Changer.
   points, and lets you correct them. *Choruses* (without chords: *Bars*) picks what goes in the sheet: a new
   one starts with the first chorus, and corrections in the others are kept. *Before bar 1* says what becomes
   of the bars before it (a vamp, say): hidden, one long rest with their number, or written in full. *Save to
-  project* puts them in the project's sheet. If a file with notes of its own was added and lined up, it asks
+  project* puts them in the project's sheet. If a file with notes of its own was added and lined up (*Sync*), it asks
   whether to start from those: they go in as written, fingerings and text included, in place of what is
   heard in those bars, only those bars go in the sheet, and saving puts it in the file's place. Without
   chords that go on to the end of the track, the project then shows just those bars too. A second stem gets

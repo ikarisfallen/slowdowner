@@ -2220,6 +2220,7 @@ async function linedUpNow(song) {
   if (id && cfg.stem !== null) return;
   if (id) {
     clearTimeout(scorePersistTimer);
+    keepSync = null;
     try { await useChords(song, { ...cfg.chart, sync: cfg.sync }); } catch (e) { toast(`Not saved: ${e.message}`); return; }
     schedulePush();
   } else if (!chordsOnly || state.score?.pick) return; // (a sheet with notes stays as it is)
@@ -2255,18 +2256,20 @@ function scoreClear() {
   updateScoreCursor(scorePos());
 }
 
-let scorePersistTimer;
+let scorePersistTimer, keepSync = null; // (keepSync: points not in the store yet)
 function setScoreSync(points) {
   const song = state.song;
   if (!scoreCfg()) return;
   const sheet = scoreId(), cfg = scoreCfg();
   const patch = { sync: points, ...(sheet && cfg.stem === null ? { chart: { ...cfg.chart, sync: points } } : {}) }; // (an empty sheet's bars are its chords')
+  if (song.settings.bars) { song.settings = { ...song.settings, bars: null }; db.updateSongSettings(song.id, { bars: null }); } // (lined up anew)
   song.settings = sheets.patched(song.settings, sheet, patch);
   rebuildScoreMap();
   updateScoreCursor(scorePos());
   clearTimeout(scorePersistTimer);
   const id = song.id;
-  scorePersistTimer = setTimeout(() => db.patchScore(id, patch, sheet).then(schedulePush), 600);
+  keepSync = () => { keepSync = null; clearTimeout(scorePersistTimer); return db.patchScore(id, patch, sheet).then(schedulePush); };
+  scorePersistTimer = setTimeout(() => keepSync?.(), 600);
 }
 
 function syncScoreUI() {
@@ -2399,8 +2402,18 @@ function syncTranscribe() {
   $('#transcribeLabel').classList.toggle('hidden', one);
   $('#transcribeGo').textContent = done ? `Edit the ${name && `${name} `}transcription` : name ? `Transcribe the ${name}` : whole ? 'Transcribe the whole recording' : 'Transcribe';
 }
-function openTranscriber() {
+async function openTranscriber() {
+  const song = state.song, cfg = song.settings?.score;
   stopPlayback();
+  await keepSync?.();
+  // (a file with notes is what the transcriber starts from, once it is known where they are)
+  if (cfg && !cfg.sync?.length && !sheets.sheetsOf(song).length && await sheets.hasNotes(song.scoreBlob)) {
+    if (confirm(`“${cfg.name}” has notes, but it isn’t lined up with the recording yet, so the transcriber can’t use them.\n\nOK: line it up now, then press Transcribe again.\n\nCancel: write down all notes from the recording instead.`)) {
+      toggleScoreSync(true);
+      $('#scoreWrap').scrollIntoView({ block: 'nearest' });
+      return;
+    }
+  }
   location.href = `${import.meta.env.BASE_URL}transcribe.html#${new URLSearchParams({ project: state.song.id, stem: $('#transcribeStem').value })}`;
 }
 
@@ -2455,6 +2468,7 @@ async function attachScore(file, bookId = null) {
     ...(bookId && !stripped ? { bookId } : {}),
     sync: old ? old.sync || [] : sync || sheets.keptSync(song), // a corrected version of the same score keeps its sync
     ...(old?.form === false ? { form: false } : {}),
+    added: Date.now(),
   };
   if (old?.driveFileId && drive.isConnected()) drive.deleteFile(old.driveFileId);
   await db.patchSong(song.id, { scoreBlob: blob, scoreAt: null });
@@ -2515,6 +2529,7 @@ async function settleChords(song) {
     const parsed = parseScore(await scoreText(blob));
     if (!parsed.chords.length || parsed.notes.some((n) => n.length)) return; // (a sheet with notes of its own stays as it is)
     clearTimeout(scorePersistTimer);
+    keepSync = null;
     const reuse = !sheets.sheetsOf(song).length && sc.driveFileId && sc.ext !== 'mxl' ? sc.driveFileId : null;
     await useChords(song, await sheets.keepChart(blob, { ...sc, sync }), reuse);
     await db.updateSongSettings(song.id, { score: null });
@@ -2623,7 +2638,7 @@ async function removeScore() {
   if (!cfg) return;
   if (id) {
     const keep = onlyNotes(), name = sheets.sheetName(cfg, id);
-    if (!confirm(cfg.stem === null ? 'Remove the chords from this song? Where the bars are is lost too.'
+    if (!confirm(cfg.stem === null ? 'Remove the chords from this song? Where the bars are is remembered for the next sheet music you add.'
       : `Delete the notes of the ${name}? What was transcribed and corrected is lost.${keep ? ' The chords stay.' : ''}`)) return;
     if (cfg.stem !== null) await db.setSheetDraft(song.id, cfg.stem, null);
     if (keep) {
@@ -2633,20 +2648,24 @@ async function removeScore() {
       await useChords(song, chart);
     } else {
       if (cfg.driveFileId && drive.isConnected()) drive.deleteFile(cfg.driveFileId);
-      song.settings = sheets.without(song.settings, id);
-      await db.updateSongSettings(song.id, { sheet: null, sheets: song.settings.sheets });
+      const bars = sheets.keptSync(song);
+      song.settings = { ...sheets.without(song.settings, id), bars };
+      await db.updateSongSettings(song.id, { sheet: null, sheets: song.settings.sheets, bars });
     }
     localStorage.removeItem(viewKey());
     schedulePush();
     await loadScore(song);
     return;
   }
-  if (!confirm(`Remove “${cfg.name}” from this song? Its sync points go too.`)) return;
+  if (!confirm(`Remove “${cfg.name}” from this song?${cfg.sync?.length ? ' Where the bars are is remembered for the next sheet music you add.' : ''}`)) return;
+  const bars = cfg.sync?.length ? cfg.sync : song.settings.bars || null;
+  clearTimeout(scorePersistTimer);
+  keepSync = null;
   if (cfg.driveFileId && drive.isConnected()) drive.deleteFile(cfg.driveFileId);
   await db.setScoreBlob(song.id, null);
-  await db.updateSongSettings(song.id, { score: null });
+  await db.updateSongSettings(song.id, { score: null, bars });
   song.scoreBlob = null;
-  song.settings = { ...song.settings, score: null };
+  song.settings = { ...song.settings, score: null, bars };
   schedulePush();
   await loadScore(song);
 }

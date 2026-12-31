@@ -84,14 +84,18 @@ async function openProject(song, stem) {
   // A file that was added may have this line already: go on from its notes, and take its
   // place in the project. (Asked, as it can also be a head or another instrument's part.)
   let given = null, instead = null;
-  if (!saved && work?.given && !kept && added) instead = cfg; // (begun from it, not saved yet)
-  else if (!saved && !work?.edits.length && !work?.added.length && !kept && added && sync) {
+  const older = !!work && cfg?.added > work.at, edited = !!(work?.edits.length || work?.added.some((n) => n.q == null)); // (older: work from before that file was added; a note with a q came out of a file)
+  if (!saved && work?.given && !kept && added && !older) instead = cfg; // (begun from it, not saved yet)
+  else if (!saved && (older || !edited) && !kept && added && sync) {
     try { given = fileNotes(await scoreText(added)); } catch (e) { console.warn('No notes:', e.message); }
-    if (given && confirm(`“${cfg.name}” already has notes. Start from them?\n\nOK: they go in where you lined them up, and when you save, this transcription takes the place of that file in the project.\n\nCancel: write down all notes from the recording.`)) {
+    if (given && confirm(`“${cfg.name}” already has notes. Start from them?\n\nOK: they go in where you lined them up, and when you save, this transcription takes the place of that file in the project.${older && edited ? ' Corrections you made here before and haven’t saved are lost.' : ''}\n\nCancel: ${older && edited ? 'go on with the corrections you made here before and haven’t saved' : 'write down all notes from the recording'}.`)) {
       instead = cfg;
       work = null;
       if (!chart?.sync) given.keep = { sync, tempo };
-    } else given = null;
+    } else {
+      given = null;
+      if (older && !edited) work = null; // (nor from the notes of a file that was there before)
+    }
   }
   // chords these notes were not written with: something to save, also with no note changed
   let newChords = !!sheet?.stem && !!chart && (!!kept?.fresh || !sheet.chart);

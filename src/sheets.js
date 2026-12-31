@@ -13,6 +13,8 @@
 //                     lined up yet. A tune in the songbook (bookId) or a file of the
 //                     project's own (driveFileId)
 //   settings.sheet    the id of the one on show (none: settings.score)
+//   settings.bars     where the bars are (sync points) after the last of them was removed:
+//                     for the next one that is added
 //
 // `savedAt` changes with the file, `at` with anything about it. `work` is what
 // the transcriber needs to go on: the edits made by hand and its settings.
@@ -87,11 +89,11 @@ export async function sameChart(a, b) {
   const rest = (c) => JSON.stringify([c.sync.map((p) => [p.q, p.t]), c.form]);
   return rest(a) === rest(b) && (a.xml === b.xml || (await chartText(a)) === (await chartText(b)));
 }
-// Where the bars are, for a chord sheet added after the last one was removed: the
-// sync points the latest transcription was written with. []: none.
+// Where the bars are, for sheet music added after the last one was removed: the sync
+// points the latest transcription was written with, or those of what was removed. []: none.
 export function keptSync(song) {
   const of = (s) => (s.chart?.sync?.length ? s.chart.sync : s.work?.seed || []).map(({ q, t }) => ({ q, t }));
-  return sheetsOf(song).slice().sort((a, b) => (b.at || 0) - (a.at || 0)).map(of).find((p) => p.length) || [];
+  return sheetsOf(song).slice().sort((a, b) => (b.at || 0) - (a.at || 0)).map(of).find((p) => p.length) || song.settings?.bars || [];
 }
 
 export const sheetFileName = (song, name, ext) => `${song} (${name}).${ext === 'mxl' ? 'mxl' : 'musicxml'}`;
