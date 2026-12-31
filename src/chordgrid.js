@@ -47,9 +47,10 @@ let ctx = null;
 const wide = (text, px, weight = 600) => { ctx ??= document.createElement('canvas').getContext('2d'); ctx.font = `${weight} ${px}px ${FONT}`; return ctx.measureText(text).width; };
 const REST = 0.74; // the size of what follows the root
 
-// Bars a..b, `per` to a line, in `width` px. lenQ: each bar's quarter notes.
+// Bars a..b, `per` to a line, in `width` px. lenQ: each bar's quarter notes. rows: the
+// bars that lines start on (a chorus starts a new one).
 // → { svg, lines } as ScoreView._drawChunk makes them.
-export function drawGrid(bars, lenQ, { a, b, per, width, zoom, c, first = 0 }) {
+export function drawGrid(bars, lenQ, { a, b, per, width, zoom, c, first = 0, rows = null }) {
   const size = (SIZE * zoom) / 0.9, H = Math.round(size * 1.9), top0 = 12;
   const out = [], lines = [];
   const T = (x, y, px, text, more = '') => `<text x="${x.toFixed(1)}" y="${y.toFixed(1)}" font-size="${px.toFixed(1)}" ${more}>${esc(text)}</text>`;
@@ -57,7 +58,7 @@ export function drawGrid(bars, lenQ, { a, b, per, width, zoom, c, first = 0 }) {
   let y0 = 0;
   // (a pickup bar goes on the first line, in the room of a bar of its own)
   for (let from = a; from <= b;) {
-    const n = from === 0 && first ? per + first : per, to = Math.min(b, from + n - 1), bw = (width - GUTTER - 2) / n;
+    const n = from === 0 && first ? per + first : per, to = Math.min(b, from + n - 1, (rows?.find((r) => r > from) ?? Infinity) - 1), bw = (width - GUTTER - 2) / n;
     const row = bars.slice(from, to + 1);
     const above = row.some((x) => x.mark || x.words || x.ending || x.over) ? 17 : 0;
     const top = top0 + above, y = y0 + top, base = y + H / 2 + size * 0.35;

@@ -58,7 +58,7 @@ export function createGrader(app) {
   const bassIndex = () => state.tracks.findIndex((t) => t.stem === 'bass');
   // Why a take over [from, to] can't be graded ('' = it can).
   function ungradable(from, to) {
-    if (!state.score) return state.song?.settings?.score ? 'the sheet music isn’t loaded' : 'this song has no sheet music';
+    if (!state.score) return state.song?.settings?.score || state.song?.settings?.sheets?.some((s) => !s.gone) ? 'the sheet music isn’t loaded' : 'this song has no sheet music';
     if (!state.score.map) return 'the sheet music isn’t lined up with the recording yet (Sync, above the music)';
     if (bassIndex() < 0) return 'this song has no separate bass track';
     if (!songNotes().some((n) => n.t >= from - 0.05 && n.t < to)) return 'the sheet music has no notes here';

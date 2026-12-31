@@ -184,7 +184,7 @@ export function degreeLabel(pc, chord) {
 // The Bassline Transcriber writes chord degrees into its MusicXML (a lyric under
 // each note, small text where the chord changes under a held note). This app
 // draws its own degree row (switchable), so those come out before drawing.
-const DEGREE_TEXT = /^(?:[♭♯#b]{0,2}\d{1,2})(?:\/[♭♯#b]{0,2}\d{1,2})*$/;
+export const DEGREE_TEXT = /^(?:[♭♯#b]{0,2}\d{1,2})(?:\/[♭♯#b]{0,2}\d{1,2})*$/;
 export function withoutDegreeText(text) {
   const doc = new DOMParser().parseFromString(text, 'application/xml');
   let n = 0;
@@ -435,7 +435,7 @@ export function parseScore(text) {
 
 const STEPS = { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 };
 // A <note>'s sounding pitch as a MIDI number (null for a rest).
-function soundingPitch(el, transpose) {
+export function soundingPitch(el, transpose) {
   const p = el.querySelector('pitch');
   if (!p) return null;
   const alter = +(p.querySelector('alter')?.textContent || 0), octave = +(p.querySelector('octave')?.textContent || 0);
@@ -472,11 +472,20 @@ export function barAtQ(score, q) {
 
 // ---- sync points -------------------------------------------------------------
 // points: [{ q, t }] (score position → song seconds). Between points the time
-// is spread evenly; before the first / after the last, the nearest stretch's
-// tempo carries on. With a single point, `secPerQ` sets the tempo.
+// is spread evenly; before the first / after the last, the tempo of the nearest
+// eight bars or so carries on (of one bar alone, a tap a hair late would put the
+// rest of the song out). With a single point, `secPerQ` sets the tempo.
+const CARRY_Q = 32;
 export function makeSyncMap(points, secPerQ = 0.5) {
-  const P = (points || []).slice().sort((a, b) => a.q - b.q);
+  const given = (points || []).slice().sort((a, b) => a.q - b.q), P = given.slice();
   if (!P.length) return null;
+  if (P.length > 2) { // (a point far out on either side holds that tempo)
+    const far = 1e6, z = given.length - 1;
+    const on = (from, step) => { let i = from + step; while (given[i + step] && Math.abs(given[i].q - given[from].q) < CARRY_Q) i += step; return (given[i].t - given[from].t) / (given[i].q - given[from].q); };
+    const a = on(0, 1), b = on(z, -1);
+    P.unshift({ q: given[0].q - far, t: given[0].t - far * a });
+    P.push({ q: given[z].q + far, t: given[z].t + far * b });
+  }
   const slope = (i) => (P[i + 1].t - P[i].t) / (P[i + 1].q - P[i].q);
   const seg = (arr, key, v) => { // last i with arr[i][key] <= v (clamped to a real segment)
     let lo = 0, hi = arr.length - 2;
@@ -487,7 +496,7 @@ export function makeSyncMap(points, secPerQ = 0.5) {
     return Math.max(0, lo);
   };
   return {
-    points: P,
+    points: given,
     qToTime(q) {
       if (P.length === 1) return P[0].t + (q - P[0].q) * secPerQ;
       const i = seg(P, 'q', q);

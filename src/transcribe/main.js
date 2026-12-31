@@ -1,7 +1,6 @@
 // The transcriber's page (transcribe.html#project=<song>&stem=<stem>): writes down
 // the notes of one stem of a project. The project comes out of this device's store
-// (db.js), and the notes go back into it as a sheet of their own (sheets.js), with
-// the edits, so that they can be taken up again here or on another computer.
+// (db.js), and the notes go back into it, into its sheet (sheets.js), with the edits, so that they can be taken up again here or on another computer.
 // Without a project in the address it is the transcriber by itself: load files.
 //
 // The transcriber proper is dsp.js, transcribe.js, chords.js, notation.js and
@@ -12,7 +11,7 @@ import SignalsmithStretch from 'signalsmith-stretch';
 import * as db from '../db.js';
 import * as drive from '../drive.js';
 import * as projects from '../projects.js';
-import { cfgOf, fileOf, sheetsOf, sheetName, sheetFileName, keepChart, chartText, sameChart } from '../sheets.js';
+import { cfgOf, fileOf, sheetsOf, sheetName, sheetFileName, keepChart, chartText } from '../sheets.js';
 import { scoreText, parseScore, makeSyncMap } from '../score.js';
 
 window.opensheetmusicdisplay = osmd;
@@ -57,21 +56,22 @@ async function openProject(song, stem) {
   const tracks = song.tracks?.length ? song.tracks.map((t) => ({ key: t.stem || t.id, name: t.name, blob: t.blob })) : [{ key: 'main', name: 'Notes', blob: song.blob }];
   const mine = tracks.find((t) => t.key === stem);
   if (!mine?.blob) throw new Error('That stem isn’t on this computer yet: open the project in Slowdowner once, with Google Drive connected');
-  let sheet = sheetsOf(song).find((s) => s.stem === stem) || null;
+  // (its sheet: the one with this stem's notes, or the one still empty)
+  let sheet = sheetsOf(song).find((s) => s.stem === stem) || sheetsOf(song).find((s) => s.stem === null) || null;
 
   // what to go on from: the project's copy, or later work on this computer
   const draft = song.sheetDrafts?.[stem], saved = sheet?.work || null;
   const work = draft && draft.at > (saved?.at || 0) ? draft : saved;
 
   // the chords, and where their bars are in the recording
-  // (the project's chord sheet; without one, those the notes were last saved with)
-  const kept = sheet?.chart || null, added = fileOf(song, null).blob;
+  // (the sheet's own; a second stem has those of the first; else those of a file that was added)
+  const kept = sheet?.chart || sheetsOf(song).find((s) => s.chart)?.chart || null, added = fileOf(song, null).blob;
   let cfg = cfgOf(song, null), blob = added, chart = null, parsed = null;
-  if (added) try {
+  if (!kept && added) try {
     parsed = parseScore(await scoreText(added));
     chart = await keepChart(added, cfg);
   } catch (e) { console.warn('No chords:', e.message); }
-  if (!chart && kept) {
+  if (kept) {
     chart = { ...kept };
     delete chart.fresh;
     cfg = kept;
@@ -80,9 +80,9 @@ async function openProject(song, stem) {
     parsed.tempo = kept.tempo;
   }
   const sync = parsed && cfg?.sync?.length ? cfg.sync.slice().sort((a, b) => a.q - b.q) : null;
-  // chords the saved notes don't have yet: something to save, also with no note changed
-  let newChords = !!sheet && !!chart && (!!kept?.fresh || !(await sameChart(chart, kept)));
-  const idle = () => (newChords ? 'The chords are not saved with these notes yet' : '');
+  // chords these notes were not written with: something to save, also with no note changed
+  let newChords = !!sheet?.stem && !!chart && (!!kept?.fresh || !sheet.chart);
+  const idle = () => (newChords ? 'The chords were replaced: save to go over the notes with them' : '');
 
   document.title = $('#page-title').textContent = `${song.name} · ${sheetName(mine, stem)}`;
   $('#file-name').textContent = sync ? '' : parsed ? 'The chords aren’t lined up with the recording yet: this guesses where the bars are. Sync them in Slowdowner first for a better start.' : '';
@@ -166,6 +166,7 @@ async function openProject(song, stem) {
       await db.setSheetDraft(song.id, stem, null);
       last = plain(w);
       newChords = false;
+      localStorage.removeItem(`sheetView:${song.id}`); // (there are notes to show now)
     } catch (e) {
       console.error('Not saved:', e);
       note.textContent = `Not saved: ${e.message}`;

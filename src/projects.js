@@ -4,8 +4,8 @@
 //   - its audio: one file for the whole song, or its stems
 //   - project.json: markers, loops, settings (speed, volumes, EQ, pinned) and
 //     which sheet music it uses
-//   - its own sheet music, if it has any (transcriptions: see sheets.js). Sheet music can also be a tune in the
-//     songbook (settings.score.bookId): then the file stays in the songbook.
+//   - its sheet music (see sheets.js). A file with notes can also be a tune in the
+//     songbook (settings.score.bookId): then it stays there.
 // The folder is the truth: rename it, add a stem or drop in a new folder in
 // Drive, and the app follows.
 //
@@ -244,10 +244,12 @@ export async function readDrive(openId, onStep = () => {}) {
       if (now.sheetFiles?.[s.id]?.blob && await gone(s.driveFileId)) { await db.patchSheetFile(song.id, s.id, { dirty: true }); lib.lost = true; }
     }
     // Names from before they said which sheet it is: "(sheet music)", and "(Bass)" for a transcription
+    // (and one from when it had only chords, or has only chords again)
     for (const f of p.scores) {
-      const x = sheetsOf(now).find((s) => s.driveFileId === f.id), end = x ? ` (${x.name}).musicxml` : f.id === chords && / \(sheet music\)\.\w+$/.exec(f.name)?.[0];
+      const x = sheetsOf(now).find((s) => s.driveFileId === f.id), end = x ? (f.name.endsWith(` (${x.name}).musicxml`) ? ` (${x.name}).musicxml` : / \((?:Chords|sheet music|Added sheet|[^()]+ transcription)\)\.musicxml$/.exec(f.name)?.[0]) : f.id === chords && / \(sheet music\)\.\w+$/.exec(f.name)?.[0];
       if (!f.isAppAuthorized || !end || !f.name.endsWith(end) || (!x && !now.scoreBlob)) continue;
       const name = sheetFileName(f.name.slice(0, -end.length), sheetName(x || now.settings.score, x?.id, x ? null : await hasNotes(now.scoreBlob)), f.name.split('.').pop());
+      if (name === f.name) continue;
       try { await drive.renameFile(f, name); } catch (e) { console.warn('Not renamed:', f.name, e.message); }
     }
     // sheet music put in the folder by hand

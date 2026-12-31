@@ -1,11 +1,15 @@
 // A project's sheet music: which files it has, and which one is on show.
 //
-//   settings.score    the chords (or head): a tune in the songbook (bookId) or
-//                     a file of the project's own (driveFileId)
-//   settings.sheets   the notes written for this recording, one per stem that
-//                     was transcribed: [{ id, stem, name, ext, driveFileId, sync, form,
-//                     savedAt, work, chart, at }]
-//                     (chart: the chords it was written with, see keepChart)
+//   settings.sheets   the project's own sheet, as long as the recording: made from a
+//                     chord sheet once that is lined up (onesheet.js), its bars empty
+//                     (stem null) until the transcriber writes a stem's notes in it. A
+//                     second stem gets a sheet of its own with the same chords.
+//                     [{ id, stem, name, ext, driveFileId, sync, form, savedAt, work,
+//                     chart, at }] (chart: its chords, one time through: see keepChart)
+//   settings.score    a file added as it is: one with notes of its own (a head, a
+//                     written bass line), which stays that way, or chords that are not
+//                     lined up yet. A tune in the songbook (bookId) or a file of the
+//                     project's own (driveFileId)
 //   settings.sheet    the id of the one on show (none: settings.score)
 //
 // `savedAt` changes with the file, `at` with anything about it. `work` is what
@@ -25,6 +29,7 @@ export function shownId(song) {
   if (all.some((s) => s.id === id)) return id;
   return song?.settings?.score ? null : all[0]?.id ?? null;
 }
+export const FIRST = 'form'; // the id of the sheet made from the chords: the same on every device
 export const cfgOf = (song, id) => (id ? sheetsOf(song).find((s) => s.id === id) : song?.settings?.score) || null;
 export const driveIdOf = (cfg) => cfg?.driveFileId || cfg?.bookId || null;
 
@@ -57,15 +62,14 @@ export function keepFiles(files, before, next) {
 // that is exported. `notes`: whether the project's own file (id null) has notes in
 // it, or only chords (null: not known yet).
 export function sheetName(cfg, id, notes = null) {
-  if (id) return `${cfg?.name || 'Notes'} transcription`;
+  if (id) return cfg?.stem === null ? 'Chords' : `${cfg?.name || 'Notes'} transcription`;
   const part = / - ((?:.+ )?(?:chords|head|bassline|solo))$/i.exec(cfg?.name || '')?.[1];
   return part ? part[0].toUpperCase() + part.slice(1) : notes === false ? 'Chords' : 'Added sheet';
 }
 
-// The chords a transcription was written with, kept with it, so that it needs no
-// other sheet: { name, xml (the chart without its notes, zipped), sync, form, tempo }.
-// `fresh`: handed over when the added sheet was taken away; the notes haven't been
-// saved with them yet. null: that file has no chords.
+// A sheet's chords, kept with it: { name, xml (the chart without its notes, zipped),
+// sync, form, tempo }. `fresh`: they were replaced, and the transcriber hasn't gone
+// over the notes with them yet. null: that file has no chords.
 export async function keepChart(blob, cfg) {
   const text = await scoreText(blob), parsed = parseScore(text);
   if (!parsed.chords.length) return null;

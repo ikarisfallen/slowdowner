@@ -99,6 +99,11 @@ canvas.wave { display: block; width: 100%; height: 150px; touch-action: none; }
 .scorestatus:empty { display: none; }
 @media (max-width: 420px) {
   .wavetools .zoombtn { width: 34px; font-size: 16px; }
+  .wavetools { flex-wrap: wrap; } /* (two sheets to choose from: the zoom buttons go below) */
+  .wavetools-l:not(.hidden) { flex: 1 0 auto; gap: 5px; }
+  .wavetools-l:not(.hidden) + .wavetools-r .zoomlevel { display: none; }
+  #viewSeg .seg-btn { padding-inline: 7px; }
+  .scorebar .chip { padding-inline: 10px; }
   .wavetools-r { gap: 3px; }
 }
 #zoomLevel { font-size: 12px; min-width: 22px; padding: 0 2px 0 0; text-align: right; }

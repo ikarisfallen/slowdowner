@@ -224,12 +224,31 @@ export class ScoreView {
 
   // Written bars [a, b] of chunk c. Chunks start on a line boundary (a pickup
   // bar goes with the first).
+  // (A chord grid also starts a line at each chorus, so that they look the same.)
+  _rows() {
+    const per = this.layout.barsPerLine;
+    if (this.grid.rows?.per === per) return this.grid.rows;
+    const rows = [0];
+    rows.per = per;
+    for (let m = 1, n = this.implicit ? 0 : 1; m < this.count; m++, n++) if (n >= per || /^Chorus \d+/.test(this.grid[m].mark)) { rows.push(m); n = 0; }
+    return (this.grid.rows = rows);
+  }
   _chunkRange(c) {
+    if (this.grid) {
+      const rows = this._rows();
+      return [rows[c * LINES_PER_CHUNK] ?? this.count, (rows[(c + 1) * LINES_PER_CHUNK] ?? this.count) - 1];
+    }
     const off = this.implicit ? 1 : 0, per = this.layout.barsPerLine * LINES_PER_CHUNK;
     const a = c === 0 ? 0 : off + c * per;
     return [a, Math.min(this.count - 1, off + (c + 1) * per - 1)];
   }
   _chunkOf(m) {
+    if (this.grid) {
+      const rows = this._rows();
+      let k = rows.length - 1;
+      while (k > 0 && rows[k] > m) k--;
+      return Math.floor(k / LINES_PER_CHUNK);
+    }
     const off = this.implicit ? 1 : 0, per = this.layout.barsPerLine * LINES_PER_CHUNK;
     return Math.max(0, Math.floor((m - off) / per));
   }
@@ -255,7 +274,7 @@ export class ScoreView {
     this._w = this.inner.clientWidth;
     if (this.grid) {
       if (!this._w) return { c, svg: null, lines: [] };
-      const { svg, lines } = drawGrid(this.grid, this.lenQ, { a, b, per: this.layout.barsPerLine, width: this._w, zoom: this.layout.zoom, c, first: this.implicit ? 1 : 0 });
+      const { svg, lines } = drawGrid(this.grid, this.lenQ, { a, b, per: this.layout.barsPerLine, width: this._w, zoom: this.layout.zoom, c, first: this.implicit ? 1 : 0, rows: this._rows() });
       this._finish(lines, SHOWN_GRID_LINES);
       return { c, svg, lines };
     }

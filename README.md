@@ -33,17 +33,21 @@ Slowdowner or Music Speed Changer.
   `src/grade/`, `src/engines/stretch-buffer.js`).
 - **Sheet music from the songbook**: *Songbook…* next to Sheet music lists the tunes in the shared
   `Songbook` folder of your Drive (filled by `cellobass-tools-utils/songbook`), each with its own files:
-  chords, head, basslines, solos. The project refers to the one you pick: change it in the songbook
-  (in MuseScore, say) and the project shows the change. A sheet with only chords is drawn as a grid of
-  even bars, up to 16 to a line, with its own bars-per-line setting.
+  chords, head, basslines, solos. *Add…* takes a MusicXML file instead.
+- **One sheet per project**: line the chords up with the recording (*Sync*, then *Done*) and they become the
+  project's own sheet: as long as the recording, the form written out chorus after chorus, the bars empty.
+  Transcribing writes the notes into that same sheet, and *Export* gives it as one MusicXML file to print.
+  *Score | Chords* over the music only changes how it is shown: the staff, or an even grid of just the chords
+  (up to 16 bars to a line, with its own bars-per-line setting). *Replace chords…* puts other chords in; the
+  notes and the places of the bars stay. A file with notes of its own (a head, a written bass line) is shown
+  as it is; one from the songbook follows the changes made to it there.
 - **Lines that stay in step**: every line of the sheet music starts on a multiple of *Bars per line*. Where the
   bars are too crowded for that, that stretch is halved, and the next line is in step again.
 - **Count-in**: with a loop on, four beats before the first time through and before every repeat.
 - **Notes written from the sound** (on a computer): *Transcribe* next to the sheet music takes one stem
   (the bass, or another that plays one note at a time), writes down its notes with the project's chords
-  and sync points, and lets you correct them. *Save to project* keeps them beside the chords; the
-  buttons over the music switch between the two, on the phone too. A transcription keeps its own copy of the
-  chords and of where the form starts, so the added sheet can be removed afterwards.
+  and sync points, and lets you correct them. *Save to project* puts them in the project's sheet. A second
+  stem gets a sheet of its own with the same chords; buttons over the music then switch between the two.
   *Time in the recording* (Parameters, Notation) writes a small `@1:23` above every so many bars.
 
 ## Sound engine
@@ -84,8 +88,7 @@ Slowdowner/
     Happy People_bass_split_by_lalalai.mp3       its stems …
     Happy People_no_bass_split_by_lalalai.mp3
     project.json                   markers, loops, settings, pinned, which sheet music
-    Happy People (Added sheet).musicxml          sheet music added by hand (“Chords” when it has no notes)
-    Happy People (Bass transcription).musicxml   the notes of a stem, from the transcriber
+    Happy People (Bass transcription).musicxml   its sheet (“Chords” while it has no notes yet)
   So What/
     So What.mp3                    … or one file for the whole song
     project.json
@@ -95,15 +98,15 @@ Slowdowner/
 - The folders are the truth: rename one, add stems, or drop in a new folder with audio, and the app follows at the
   next sync. With two stems or more, a file of the whole song beside them isn't used. Stems named by hand
   (`bass.mp3`, `drums.mp3`) work too.
-- Sheet music is a tune in the songbook (`settings.score.bookId`, no copy in the folder) or a file in the folder
-  (`driveFileId`). A single MusicXML file put in the folder by hand is picked up by itself.
+- Sheet music with notes that was added is a tune in the songbook (`settings.score.bookId`, no copy in the folder) or a
+  file in the folder (`driveFileId`). A single MusicXML file put in the folder by hand is picked up by itself.
 - Audio lying loose in `Slowdowner` still works. The list then offers **Make folders…**, which shows what goes where and
   moves the files (nothing is copied or deleted), after saving the old settings file under another name. Files Slowdowner
   didn't upload itself need Google's leave to be moved; it is asked for that once and not kept.
 - Versions before projects only see loose files: open the new version on every device before making folders.
-- Transcriptions are files of their own in the folder, `<project> (Bass).musicxml`, one per stem
-  (`settings.sheets`; see `src/sheets.js`). project.json also holds the edits made by hand and the chords they
-  were written with (`chart`), so they can be
+- The project's sheet is a file in the folder, `<project> (Bass transcription).musicxml`, one more per further stem
+  (`settings.sheets`; see `src/sheets.js`). project.json also holds the edits made by hand and the chords, one
+  time through the form (`chart`), so they can be
   taken up again on any computer. Two devices' transcriptions are merged one by one, never overwritten whole.
 - Deleting a project puts its folder in Drive's bin (30 days).
 
@@ -132,7 +135,8 @@ Scopes are `drive.readonly` (to see files you put there yourself, and the songbo
   writes each project.json, and makes folders for loose songs.
 - `src/together.js` — one project changed on two devices: markers, loops and settings are brought
   together part by part, against what both had before. Only the same setting changed on both: the later one.
-- `src/sheets.js` — a project's chords and transcriptions, and which is on show.
+- `src/sheets.js` — a project's sheets, and which is on show. `src/onesheet.js` writes the chords out over the
+  whole recording, and puts other chords in a sheet that has notes.
 - `src/chordgrid.js` — draws a sheet that has only chords.
 - `transcribe.html`, `src/transcribe/` — the transcriber, a page of its own. `main.js` ties it to the
   project; the rest came from the Bassline Transcriber (plain scripts on `window.BT`). Opened without a
