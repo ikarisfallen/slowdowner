@@ -553,6 +553,17 @@ export function makeSyncMap(points, secPerQ = 0.5) {
   };
 }
 
+// The points a chart was lined up with, for a sheet written with it (`own`: that one's
+// points): without those the notes were not written by. The chart's beats are the sheet's
+// all along, some way on, so a point elsewhere was a bar off when it was tapped, and
+// was put right in the transcriber.
+export function truePoints(points, own) {
+  const map = makeSyncMap(own);
+  if (!map || !points?.length) return points || [];
+  const off = points.map((p) => map.timeToQ(p.t) - p.q), mid = off.slice().sort((a, b) => a - b)[(off.length - 1) >> 1];
+  return points.filter((p, i) => Math.abs(off[i] - mid) < 2);
+}
+
 // The song times of every `every`th bar, counted from the first full bar of each
 // chorus (so every chorus begins with one), and of the end of the last chorus.
 // form: the chart goes on, chorus after chorus, to the end of the recording.
@@ -565,7 +576,7 @@ export function barTimes(score, map, every, { form = false, duration = Infinity,
   // The other sheet's bar line for the chart's q: as far from the nearest lined-up
   // point there as in the chart (to the nearest bar, so a pickup beat doesn't add up).
   const starts = on && [...on.score.bars.map((b) => b.startQ), on.score.totalQ], near = (l, v) => l.reduce((a, x) => (Math.abs(x - v) < Math.abs(a - v) ? x : a));
-  const pins = on && on.points.map((p) => ({ q: p.q, dq: near(starts, on.map.timeToQ(p.t)) - p.q }));
+  const pins = on && truePoints(on.points, on.map.points).map((p) => ({ q: p.q, dq: near(starts, on.map.timeToQ(p.t)) - p.q }));
   const there = (q) => q + pins.reduce((a, p) => (Math.abs(p.q - q) < Math.abs(a.q - q) ? p : a)).dq;
   if (on) map = on.map;
   const add = (q) => {

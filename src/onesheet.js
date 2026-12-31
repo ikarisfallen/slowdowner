@@ -10,7 +10,7 @@
 // `part` is which bars of the recording a sheet's file has: { from (the first one),
 // bars (how many the whole recording has), beats (quarter notes to a bar) }; none: all
 // of them. The sheet's sync points count all bars of the recording, with or without it.
-import { parseScore, makeSyncMap, readChords, chordAt, degreeLabel, soundingPitch, DEGREE_TEXT } from './score.js';
+import { parseScore, makeSyncMap, truePoints, readChords, chordAt, degreeLabel, soundingPitch, DEGREE_TEXT } from './score.js';
 
 const MAX_CHORUSES = 200;
 const xmlDoc = (text) => new DOMParser().parseFromString(text, 'application/xml');
@@ -91,7 +91,7 @@ export function swapChords(text, sync, chart) {
   // The chart's bar for each bar of the sheet: counted from the nearest lined-up
   // point, which is a bar line in both.
   const starts = sheet.bars.map((b) => b.startQ), near = (v) => starts.reduce((a, x) => (Math.abs(x - v) < Math.abs(a - v) ? x : a));
-  const pins = chart.sync.map((p) => { const q = near(own.timeToQ(p.t)); return { q, by: p.q - q }; });
+  const pins = truePoints(chart.sync, sync).map((p) => { const q = near(own.timeToQ(p.t)); return { q, by: p.q - q }; });
   const choruses = chart.form === false ? 1 : MAX_CHORUSES, firstQ = pickup(P);
   const marks = new Map(); // sheet's written bar → what goes in it
   let last = 1;

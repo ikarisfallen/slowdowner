@@ -25,7 +25,7 @@
 // The files themselves are kept on the song record of each device: scoreBlob /
 // scoreAt, and sheetFiles[id] = { blob, at, dirty (to be uploaded) }.
 // Everywhere below, id null means settings.score.
-import { scoreText, parseScore, formOnlyXml } from './score.js';
+import { scoreText, parseScore, formOnlyXml, truePoints } from './score.js';
 
 export const sheetsOf = (song) => (song?.settings?.sheets || []).filter((s) => !s.gone);
 export function shownId(song) {
@@ -92,7 +92,7 @@ export async function sameChart(a, b) {
 // Where the bars are, for sheet music added after the last one was removed: the sync
 // points the latest transcription was written with, or those of what was removed. []: none.
 export function keptSync(song) {
-  const of = (s) => (s.chart?.sync?.length ? s.chart.sync : s.work?.seed || []).map(({ q, t }) => ({ q, t }));
+  const of = (s) => truePoints(s.chart?.sync?.length ? s.chart.sync : s.work?.seed, s.sync).map(({ q, t }) => ({ q, t }));
   return sheetsOf(song).slice().sort((a, b) => (b.at || 0) - (a.at || 0)).map(of).find((p) => p.length) || song.settings?.bars || [];
 }
 

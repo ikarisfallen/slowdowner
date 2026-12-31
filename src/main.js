@@ -3,7 +3,7 @@ import { createMultiEngine } from './engines/multi.js';
 import { initDiag, diagEngineConfig, diagLatency, diagSingleStem, diagWatchContext, diagBackgroundLight, diagBackgroundConfig, diagBlendWhileLocked, diagBlendMode, diagNote } from './diag.js';
 import { DEFAULT_CONFIG, BACKGROUND_CONFIG, BLEND_CONFIG, BLEND_SLOW_BELOW } from './engines/signalsmith.js';
 import { Waveform, computePeaks, markerColor } from './waveform.js';
-import { scoreText, parseScore, barAtQ, makeSyncMap, barTimes, withSyncPoint, chordAt, degreeLabel, formOnlyXml, withoutDegreeText, joinChorusMarks, takeAbove } from './score.js';
+import { scoreText, parseScore, barAtQ, makeSyncMap, barTimes, truePoints, withSyncPoint, chordAt, degreeLabel, formOnlyXml, withoutDegreeText, joinChorusMarks, takeAbove } from './score.js';
 import { ScoreView } from './scoreview.js';
 import { readGrid, drawGrid } from './chordgrid.js';
 import { createEqChain, EqGraph, normalizeEq, BUILTIN_PRESETS, EQ_TYPES, BAND_COLORS, hasGain, hasQ, cloneBands, defaultBands, F_MIN, F_MAX, Q_MIN, Q_MAX } from './eq.js';
@@ -2642,7 +2642,7 @@ async function removeScore() {
       : `Delete the notes of the ${name}? What was transcribed and corrected is lost.${keep ? ' The chords stay.' : ''}`)) return;
     if (cfg.stem !== null) await db.setSheetDraft(song.id, cfg.stem, null);
     if (keep) {
-      const chart = { ...cfg.chart };
+      const chart = { ...cfg.chart, sync: truePoints(cfg.chart.sync, cfg.sync) };
       delete chart.fresh;
       song.settings = sheets.patched(song.settings, id, { stem: null });
       await useChords(song, chart);
