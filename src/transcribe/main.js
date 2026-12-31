@@ -158,7 +158,7 @@ async function openProject(song, stem) {
         if (at !== file.at && !confirm('The notes in Google Drive were changed since they were last opened on this computer (in MuseScore, perhaps). Replace them with what is on this page?')) { save.disabled = false; return; }
       }
       const w = BT.app.work();
-      sheet = { id: id && was ? id : db.uid(), stem, name: mine.name, ext: 'musicxml', form: false, sync: out.sync, ...(chart ? { chart } : {}), work: { ...w, at: Date.now() } };
+      sheet = { id: id && was ? id : db.uid(), stem, name: mine.name, ext: 'musicxml', form: false, sync: out.sync, part: out.part, ...(chart ? { chart } : {}), work: { ...w, at: Date.now() } };
       await db.saveSheet(song.id, sheet, new Blob([out.xml], { type: 'application/vnd.recordare.musicxml+xml' }));
       clearTimeout(timer);
       timer = 0;

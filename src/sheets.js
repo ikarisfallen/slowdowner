@@ -1,11 +1,13 @@
 // A project's sheet music: which files it has, and which one is on show.
 //
-//   settings.sheets   the project's own sheet, as long as the recording: made from a
-//                     chord sheet once that is lined up (onesheet.js), its bars empty
-//                     (stem null) until the transcriber writes a stem's notes in it. A
-//                     second stem gets a sheet of its own with the same chords.
+//   settings.sheets   the project's own sheet: a chord sheet once that is lined up, one
+//                     time through the form (stem null), until the transcriber writes
+//                     a stem's notes in it. A second stem gets a sheet of its own with
+//                     the same chords.
 //                     [{ id, stem, name, ext, driveFileId, sync, form, savedAt, work,
-//                     chart, at }] (chart: its chords, one time through: see keepChart)
+//                     chart, part, at }] (chart: its chords, one time through: see
+//                     keepChart; part: which bars of the recording its file has, if not
+//                     all of them: see onesheet.js)
 //   settings.score    a file added as it is: one with notes of its own (a head, a
 //                     written bass line), which stays that way, or chords that are not
 //                     lined up yet. A tune in the songbook (bookId) or a file of the

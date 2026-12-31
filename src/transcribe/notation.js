@@ -609,8 +609,11 @@
   // range {from, to} (measure indices) writes just those bars, as a standalone
   // document for the chunked sheet preview: the first bar restates clef/key/time
   // and the chord in effect; bar numbers stay the real ones.
-  function toMusicXML(score, p, meta, range) {
-    const from = range ? range.from : 0, to = range ? range.to : score.measures.length;
+  // bars {from, to}: the bars that are written down at all (a few choruses), in the file
+  // and in the preview; none: every one.
+  function toMusicXML(score, p, meta, range, bars) {
+    const first = bars ? bars.from : 0, end = bars ? bars.to : score.measures.length;
+    const from = range ? range.from : first, to = range ? range.to : end;
     const fifths = p.keyFifths;
     // written key signature: none (C, every accidental on the note) unless asked for;
     // the detected key still decides spelling (B♭ rather than A♯ in a flat key)
@@ -621,7 +624,7 @@
     L.push('<?xml version="1.0" encoding="UTF-8" standalone="no"?>');
     L.push('<!DOCTYPE score-partwise PUBLIC "-//Recordare//DTD MusicXML 4.0 Partwise//EN" "http://www.musicxml.org/dtds/partwise.dtd">');
     L.push('<score-partwise version="4.0">');
-    if (from === 0) L.push(`  <work><work-title>${esc(meta.title || 'Bassline')}</work-title></work>`);
+    if (from === first) L.push(`  <work><work-title>${esc(meta.title || 'Bassline')}</work-title></work>`);
     L.push('  <identification>');
     L.push('    <creator type="composer"></creator>');
     L.push('    <encoding><software>Bassline Transcriber</software>' +
@@ -650,7 +653,7 @@
         L.push('      <attributes>');
         L.push(`        <divisions>${TPB}</divisions>`);
         L.push(`        <key><fifths>${sigFifths}</fifths></key>`);
-        L.push(`        <time${mi > 0 ? ' print-object="no"' : ''}><beats>${bpb}</beats><beat-type>4</beat-type></time>`);
+        L.push(`        <time${mi > first ? ' print-object="no"' : ''}><beats>${bpb}</beats><beat-type>4</beat-type></time>`);
         if (transposing) {
           L.push('        <clef><sign>F</sign><line>4</line></clef>');
           L.push('        <transpose><diatonic>0</diatonic><chromatic>0</chromatic><octave-change>-1</octave-change></transpose>');
@@ -662,7 +665,7 @@
           L.push('        <clef><sign>F</sign><line>4</line><clef-octave-change>-1</clef-octave-change></clef>');
         }
         L.push('      </attributes>');
-        if (mi === 0) {
+        if (mi === first) {
           const bpm = Math.round(meta.bpm);
           L.push('      <direction placement="above"><direction-type><metronome parentheses="no">' +
             `<beat-unit>quarter</beat-unit><per-minute>${bpm}</per-minute></metronome></direction-type>` +
@@ -672,7 +675,8 @@
             L.push('      <direction placement="above"><direction-type><words font-weight="bold">Swing</words></direction-type>' +
               '<sound><swing><first>2</first><second>1</second><swing-type>eighth</swing-type></swing></sound></direction>');
           }
-        } else if (p.showChords && prevChord && !meas.chords.some(c => c.tick === 0)) {
+        }
+        if (mi && p.showChords && prevChord && !meas.chords.some(c => c.tick === 0)) {
           L.push('      ' + prevChord.xml); // restate the chord carried into this chunk
         }
       }
@@ -730,8 +734,9 @@
         }
         pitches.forEach((noteMidi, ci2) => {
         const chordTone = ci2 > 0;
-        const tieStop = !it.rest && (it.tieStop || !!(it.tieInM && it.tieInM.has(noteMidi)));
-        const tieStart = !it.rest && (it.tieStart || !!(it.tieOutM && it.tieOutM.has(noteMidi)));
+        const cutIn = mi === first && it.start === 0, cutOut = mi === end - 1 && it.start + it.dur === bpb * TPB; // (held from or into a bar that isn't written)
+        const tieStop = !it.rest && !cutIn && (it.tieStop || !!(it.tieInM && it.tieInM.has(noteMidi)));
+        const tieStart = !it.rest && !cutOut && (it.tieStart || !!(it.tieOutM && it.tieOutM.has(noteMidi)));
         const parts = chordTone ? ['<chord/>'] : [];
         if (it.rest) {
           parts.push(it.measureRest ? '<rest measure="yes"/>' : '<rest/>');
@@ -784,7 +789,7 @@
         });
       }
       if (meas.chords.length) prevChord = meas.chords[meas.chords.length - 1];
-      if (mi === score.measures.length - 1) {
+      if (mi === end - 1) {
         L.push('      <barline location="right"><bar-style>light-heavy</bar-style></barline>');
       } else if (p.showChorus && score.measures[mi + 1].chorus && score.measures[mi + 1].chorus.tick === 0 && score.measures[mi + 1].chorus.n > 1) {
         L.push('      <barline location="right"><bar-style>light-light</bar-style></barline>'); // the form starts again

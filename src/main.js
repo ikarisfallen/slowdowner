@@ -12,7 +12,7 @@ import * as db from './db.js';
 import * as drive from './drive.js';
 import * as projects from './projects.js';
 import * as sheets from './sheets.js';
-import { writeOut, swapChords, movedSync } from './onesheet.js';
+import { wholeSheet, cutSheet, swapChords, movedSync } from './onesheet.js';
 import { parseLalalai, prettyStem, stemRank } from './projects.js';
 
 // Normalize a song to a tracks array; single-track (legacy blob) songs wrap as one.
@@ -1574,10 +1574,10 @@ async function addEveryBars() {
   if (!from || !state.buffer) return;
   try {
     const read = async (s) => {
-      const parsed = s.id === scoreId() && state.score ? state.score.parsed : parseScore(await scoreText(sheets.fileOf(song, s.id).blob));
-      return { score: parsed, map: makeSyncMap(s.cfg.sync, 60 / (parsed.tempo || 120)), points: s.cfg.sync, form: !s.id && s.cfg.form !== false };
+      const parsed = s.id === scoreId() && state.score ? state.score.parsed : parseScore(await sheetText(s.cfg, sheets.fileOf(song, s.id).blob));
+      return { score: parsed, map: makeSyncMap(s.cfg.sync, 60 / (parsed.tempo || 120)), points: s.cfg.sync, form: s.cfg.form !== false };
     };
-    const main = await read(from), chart = from.id ? linedUp(null) : null, kept = from.id && !chart ? from.cfg.chart : null;
+    const main = await read(from), chart = from.id ? linedUp(null) : null, kept = from.id && from.cfg.stem !== null && !chart ? from.cfg.chart : null;
     // (a transcription is one long pass: the chords, if they are lined up too, say where each chorus begins;
     // with no chord sheet, those kept with the transcription)
     const readKept = async () => {
@@ -1979,6 +1979,14 @@ function showScoreMsg(text) {
   m.classList.toggle('hidden', !text);
 }
 
+// A sheet as it is shown: all bars of the recording, also when its file has only the
+// choruses that were transcribed.
+async function sheetText(cfg, blob) {
+  const text = await scoreText(blob);
+  if (!cfg?.part) return text;
+  return wholeSheet(text, cfg.part, cfg.sync, cfg.chart ? { ...cfg.chart, text: await sheets.chartText(cfg.chart) } : null);
+}
+
 const scorePos = () => (state.engine ? (state.playing ? heardPosition() : state.engine.getPosition()) : 0);
 
 async function loadScore(song) {
@@ -2008,7 +2016,7 @@ async function loadScore(song) {
     const blob = await ensureScoreBlob(song, id);
     if (gen !== scoreGen) return;
     if (!blob) { showScoreMsg('The sheet music isn’t on this device yet: connect Google Drive to fetch it.'); return; }
-    const text = await scoreText(blob);
+    const text = await sheetText(scoreCfg(), blob);
     const parsed = parseScore(text);
     const notes = parsed.notes.some((n) => n.length), pick = !!parsed.chords.length && (notes || !!id); // (two ways to show it)
     chordsOnly = !!parsed.chords.length && (!pick || (localStorage.getItem(viewKey()) || (notes ? 'score' : 'chords')) === 'chords');
@@ -2113,7 +2121,7 @@ function setScoreForm(on) {
   const song = state.song;
   if (!scoreCfg()) return;
   const id = scoreId();
-  if (id) { // (the empty sheet: longer or shorter)
+  if (id) { // (the chords every sheet of the project has)
     useChords(song, { ...scoreCfg().chart, form: on }).then(() => { schedulePush(); return state.song === song && loadScore(song); }).catch((e) => toast(`Not changed: ${e.message}`));
     return;
   }
@@ -2204,8 +2212,8 @@ function toggleScoreSync(force) {
   updateScoreCursor(scorePos());
 }
 
-// Done lining up: chords go into the project's sheet, as long as the recording; an
-// empty sheet is written anew if it now has more bars or fewer.
+// Done lining up: chords that were added become the project's sheet; sheets that share
+// these chords get their new places.
 async function linedUpNow(song) {
   const id = scoreId(), cfg = scoreCfg();
   if (!(cfg?.sync?.length > 1)) return;
@@ -2461,28 +2469,28 @@ async function attachScore(file, bookId = null) {
 }
 
 // The project's sheet with these chords (chart: see sheets.keepChart): made if there is
-// none yet, as long as the recording and empty; written anew if it is still empty; else
-// only its chords change. `driveFileId`: the file in Drive a new one goes in.
+// none yet, one time through the form (shown again and again along the recording); if it
+// has notes, only its chords change. `driveFileId`: the file in Drive a new one goes in.
 async function useChords(song, chart, driveFileId = null) {
-  const all = sheets.sheetsOf(song), shown = song.settings.sheet, duration = song.duration || state.buffer?.duration;
+  const all = sheets.sheetsOf(song), shown = song.settings.sheet;
   const form = { ...chart, text: await sheets.chartText(chart) }, file = (text) => new Blob([text], { type: 'application/vnd.recordare.musicxml+xml' });
   const todo = [];
   if (!all.length || all.some((s) => s.stem === null)) {
-    if (!duration) throw new Error('the recording isn’t loaded yet');
-    const was = all.find((s) => s.stem === null);
-    todo.push([{ id: was?.id || sheets.FIRST, stem: null, name: 'Chords', ext: 'musicxml', form: false, sync: chart.sync, chart, work: null, ...(was ? {} : { driveFileId }) }, file(writeOut(form, { duration, title: song.name }))]);
+    const was = all.find((s) => s.stem === null), had = was && sheets.fileOf(song, was.id).blob;
+    const sheet = { id: was?.id || sheets.FIRST, stem: null, name: 'Chords', ext: 'musicxml', form: chart.form !== false, sync: chart.sync, chart, part: null, work: null, ...(was ? {} : { driveFileId }) };
+    todo.push([sheet, had && (await had.text()) === form.text ? null : file(form.text)]);
   }
   for (const s of all) {
     if (s.stem === null) continue;
     const blob = await ensureScoreBlob(song, s.id);
     if (!blob) throw new Error('the notes aren’t on this device yet: connect Google Drive');
-    const next = swapChords(await scoreText(blob), s.sync, form);
-    if (next) todo.push([{ id: s.id, chart: { ...chart, fresh: true } }, file(next)]);
+    const next = swapChords(await sheetText(s, blob), s.sync, form), bars = s.part && parseScore(await scoreText(blob)).measures;
+    if (next) todo.push([{ id: s.id, chart: { ...chart, fresh: true } }, file(s.part ? cutSheet(next, s.part.from, bars) : next)]);
     else if (!(await sheets.sameChart(chart, s.chart))) todo.push([{ id: s.id, chart }, null]);
   }
   for (const [sheet, blob] of todo) {
     if (blob) await db.saveSheet(song.id, sheet, blob);
-    else await db.patchScore(song.id, { chart: sheet.chart }, sheet.id);
+    else { const { id, ...patch } = sheet; await db.patchScore(song.id, patch, id); }
   }
   const now = await db.getSong(song.id), list = now.settings.sheets, there = list.filter((s) => !s.gone);
   const sheet = there.some((s) => s.id === shown) ? shown : there[0].id;
@@ -2493,6 +2501,10 @@ async function useChords(song, chart, driveFileId = null) {
 // Chords that were added on their own and are lined up now: they go into the
 // project's sheet, and are no sheet themselves any more.
 async function settleChords(song) {
+  const own = sheets.sheetsOf(song).find((s) => s.stem === null && s.chart);
+  if (own && own.form === false && own.chart.form !== false) { // (build 137 wrote the form out over the whole recording)
+    try { await useChords(song, own.chart); schedulePush(); } catch (e) { console.error('The chords stay as long as they are for now:', e); }
+  }
   const sc = song.settings?.score;
   if (!sc) return;
   const sync = sc.sync?.length > 1 ? sc.sync : sheets.keptSync(song);

@@ -1,65 +1,60 @@
-// A project's own sheet: one MusicXML file as long as the recording, with the
-// chords of its form written out chorus after chorus. It starts out with empty
-// bars; the transcriber writes the notes into it (src/transcribe/).
+// A project's own sheet is one MusicXML file, kept as short as what is in it: the
+// chords, one time through the form, until there are notes; then the choruses that
+// were transcribed. Shown along the recording it is longer: the form goes on without
+// being written out (main.js), and the bars around the transcribed ones are put back
+// here (wholeSheet), empty but for their chords.
 //
 // `chart` below is what sheets.js keeps with a sheet: { xml (zipped), sync, form,
 // tempo }; here it comes unzipped, as { text, sync, form, tempo }. Its q (quarter
-// notes) counts the form's bars, all choruses in a row, and in an empty sheet the
-// sheet's own q is the same.
+// notes) counts the form's bars, all choruses in a row.
+// `part` is which bars of the recording a sheet's file has: { from (the first one),
+// bars (how many the whole recording has), beats (quarter notes to a bar) }; none: all
+// of them. The sheet's sync points count all bars of the recording, with or without it.
 import { parseScore, makeSyncMap, readChords, chordAt, degreeLabel, soundingPitch, DEGREE_TEXT } from './score.js';
 
 const MAX_CHORUSES = 200;
-const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
 const xmlDoc = (text) => new DOMParser().parseFromString(text, 'application/xml');
 const chartMap = (chart, P) => makeSyncMap(chart.sync, 60 / (chart.tempo || P.tempo || 120));
 const pickup = (P) => (P.bars.length > 1 && P.bars[0].lenQ < P.bars[1].lenQ - 1e-6 ? P.bars[0].lenQ : 0);
 
-// The chart over the whole recording, its bars empty. (Repeats and endings are
-// written out; bars that would start after the recording ends are left out.)
-export function writeOut(chart, { duration, title }) {
-  const doc = xmlDoc(chart.text), P = parseScore(chart.text), map = chartMap(chart, P);
-  const written = [...doc.querySelector('part').querySelectorAll(':scope > measure')];
-  // the clef, key and time in force at each written bar
-  const ORDER = ['divisions', 'key', 'time', 'staves', 'instruments', 'clef', 'transpose'];
-  let now = {};
-  const inForce = written.map((meas) => {
-    for (const a of meas.querySelectorAll(':scope > attributes > *')) if (ORDER.includes(a.nodeName)) now = { ...now, [a.nodeName]: a.outerHTML };
-    return now;
-  });
-  const bars = [], first = pickup(P) ? 1 : 0;
-  for (let k = 0; k < (chart.form === false || !map ? 1 : MAX_CHORUSES); k++) {
-    const at = bars.length;
-    P.bars.forEach((b, i) => {
-      if (k && map.qToTime(k * P.totalQ + b.startQ) >= duration - 0.05) return;
-      bars.push({ m: b.m, chorus: i === first ? k + 1 : 0, pickup: !k && !i && !!first });
-    });
-    if (bars.length - at < P.bars.length) break;
+// The bars of the whole recording, from a file that has some of them. chart: its
+// chords go over the others (and over these, as they are the same).
+export function wholeSheet(text, part, sync, chart) {
+  const doc = xmlDoc(text), el = doc.querySelector('part'), own = [...el.querySelectorAll(':scope > measure')];
+  const div = +(own[0].querySelector(':scope > attributes > divisions')?.textContent || 1), after = Math.max(0, part.bars - part.from - own.length);
+  const rest = `<note print-object="no"><rest/><duration>${div}</duration><voice>1</voice><type>quarter</type></note>`;
+  const empty = doc.importNode(xmlDoc(`<measure>${rest.repeat(part.beats)}</measure>`).documentElement, true);
+  const blank = (i) => { const m = empty.cloneNode(true); m.setAttribute('number', String(i + 1)); return m; };
+  if (part.from) {
+    const before = Array.from({ length: part.from }, (_, i) => blank(i));
+    own[0].querySelectorAll(':scope > attributes').forEach((a, i) => { if (!i) before[0].prepend(a); }); // (clef, key and time: from the first bar on)
+    own[0].before(...before);
   }
-  const many = bars.some((b) => b.chorus > 1), S = [...(chart.sync || [])].sort((a, b) => a.q - b.q), n = S.length - 1;
-  const bpm = n > 0 ? Math.round((60 * (S[n].q - S[0].q)) / (S[n].t - S[0].t)) : Math.round(chart.tempo || P.tempo || 0);
-  const out = [];
-  let had = {};
-  bars.forEach((b, i) => {
-    const c = written[b.m].cloneNode(true), need = inForce[b.m];
-    c.querySelectorAll(':scope > attributes, :scope > barline, :scope > print, :scope > sound').forEach((e) => e.remove());
-    const attrs = ORDER.filter((k) => need[k] && need[k] !== had[k]).map((k) => need[k]).join('');
-    had = need;
-    const next = bars[i + 1];
-    out.push(`<measure number="${i + (first ? 0 : 1)}"${b.pickup ? ' implicit="yes"' : ''}>`,
-      attrs && `<attributes>${attrs}</attributes>`,
-      !i && bpm ? `<direction placement="above"><direction-type><metronome parentheses="no"><beat-unit>quarter</beat-unit><per-minute>${bpm}</per-minute></metronome></direction-type><sound tempo="${bpm}"/></direction>` : '',
-      many && b.chorus ? chorusMark(b.chorus) : '',
-      c.innerHTML.trim(),
-      !next ? '<barline location="right"><bar-style>light-heavy</bar-style></barline>'
-        : (next.chorus > 1 && !first) ? '<barline location="right"><bar-style>light-light</bar-style></barline>' : '',
-      '</measure>\n');
-  });
-  return '<?xml version="1.0" encoding="UTF-8" standalone="no"?>\n'
-    + '<!DOCTYPE score-partwise PUBLIC "-//Recordare//DTD MusicXML 4.0 Partwise//EN" "http://www.musicxml.org/dtds/partwise.dtd">\n'
-    + `<score-partwise version="4.0"><work><work-title>${esc(title)}</work-title></work>`
-    + '<identification><encoding><software>Slowdowner</software></encoding></identification>'
-    + '<part-list><score-part id="P1"><part-name>Chords</part-name></score-part></part-list>\n<part id="P1">\n'
-    + `${out.filter(Boolean).join('')}</part></score-partwise>`;
+  if (after) {
+    own[own.length - 1].querySelectorAll(':scope > barline').forEach((b) => b.remove());
+    el.append(...Array.from({ length: after }, (_, i) => blank(part.from + own.length + i)));
+    el.lastElementChild.append(endLine(doc));
+  }
+  const all = new XMLSerializer().serializeToString(doc);
+  return (chart && swapChords(all, sync, chart)) || all;
+}
+const endLine = (doc) => doc.importNode(xmlDoc('<barline location="right"><bar-style>light-heavy</bar-style></barline>').documentElement, true);
+
+// The other way round: `count` bars of the whole, from bar `from`, as a file of their own.
+export function cutSheet(text, from, count) {
+  const doc = xmlDoc(text), all = [...doc.querySelector('part').querySelectorAll(':scope > measure')], first = all[from], last = all[from + count - 1];
+  if (from) {
+    const attrs = all[0].querySelector(':scope > attributes'), held = all.slice(0, from).flatMap((m) => [...m.querySelectorAll(':scope > harmony')]).pop();
+    const at = [...first.children].find((e) => e.nodeName === 'harmony' || e.nodeName === 'note');
+    if (held && at?.nodeName === 'note') { held.querySelector(':scope > offset')?.remove(); at.before(held); } // (the chord it comes in on)
+    if (attrs) first.prepend(attrs);
+  }
+  all.forEach((m, i) => { if (i < from || i >= from + count) m.remove(); });
+  if (last !== all[all.length - 1]) {
+    last.querySelectorAll(':scope > barline').forEach((b) => b.remove());
+    last.append(endLine(doc));
+  }
+  return new XMLSerializer().serializeToString(doc);
 }
 const chorusMark = (n) => `<direction placement="above"><direction-type><words font-weight="bold" font-size="11" enclosure="rectangle">Chorus ${n}</words></direction-type></direction>`;
 

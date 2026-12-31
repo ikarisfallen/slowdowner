@@ -135,11 +135,14 @@
   ];
   const DEFAULTS = {};
   PARAMS.forEach(g => g.items.forEach(it => { if (it.type !== 'chart' && it.type !== 'drums') DEFAULTS[it.key] = it.def; }));
+  // which choruses go in the sheet (without chords: which bars), counted from 1; 0 = all of them
+  const PART = { chorusFrom: 0, chorusTo: 0, barFrom: 0, barTo: 0 };
+  Object.assign(DEFAULTS, PART);
   const STORE_KEY = 'bassline-transcriber-params-v1';
 
   // the settings to start from (in a project: those of its instrument)
   const startParams = () => Object.assign({}, DEFAULTS, PROJECT ? Object.assign({ instrument: PROJECT.instrument, chartLoop: PROJECT.form }, INSTRUMENTS[PROJECT.instrument].set) : {});
-  let params = Object.assign(startParams(), PROJECT && PROJECT.work ? PROJECT.work.params : {});
+  let params = Object.assign(startParams(), !PROJECT ? {} : PROJECT.work ? PROJECT.work.params : { chorusFrom: 1, chorusTo: 1 }); // (a new one starts with one chorus)
   if (!PROJECT) try {
     const saved = JSON.parse(localStorage.getItem(STORE_KEY) || 'null');
     if (saved && !(saved._v >= 2)) {
@@ -181,8 +184,9 @@
     head.querySelector('h2').onclick = () => { if (root.classList.contains('collapsed')) setParamsCollapsed(false); };
     root.appendChild(head);
     head.querySelector('#reset-params').onclick = () => {
-      const title = params.title;
-      params = Object.assign(startParams(), { title });
+      const kept = { title: params.title };
+      for (const k in PART) kept[k] = params[k];
+      params = Object.assign(startParams(), kept);
       saveParams();
       buildPanel();
       schedule();
@@ -1126,7 +1130,9 @@
     const title = p.title || (PROJECT && PROJECT.name) || (chart && chart.title) || state.fileName.replace(/\.[^.]+$/, '').replace(/_bass_split.*$/i, '');
     state.xmlParams = Object.assign({}, p, { keyFifths, showChords: p.showChords && !!chart, showMarks: p.showMarks && !!chart, showChorus: p.showChorus && !!chart, showDegrees: p.showDegrees && !!chart });
     state.xmlMeta = { title, bpm, instrument: p.instrument, times: timeLabels(score, p) };
-    state.xml = NT.toMusicXML(score, state.xmlParams, state.xmlMeta);
+    state.part = partOf(score);
+    syncPart(score);
+    state.xml = NT.toMusicXML(score, state.xmlParams, state.xmlMeta, null, state.part);
     state.result = Object.assign(tr, { score, bpm, place, chartInfo, chartStartBar, fit, beats: b, swingPos: p.swingPos });
     state.keyFifths = keyFifths;
     syncControls();
@@ -1139,6 +1145,49 @@
       ['Tuning', (tr.tuning * 100 >= 0 ? '+' : '') + Math.round(tr.tuning * 100) + '¢'],
       ['Key', keyName(keyFifths)]].concat(chart ? [['Chord fit', Math.round(fit * 100) + '%']] : []).concat([['Analysis', Math.round(performance.now() - t0) + ' ms']]).map(([k, v]) => `<span><b>${k}</b> ${v}</span>`).join('');
     renderSheet();
+  }
+
+  // ---- how much of the recording goes in the sheet ----
+  // The whole recording is always listened to and can be corrected; this is what is
+  // written down of it: choruses, or bars where no chords say where a chorus starts.
+  // choices: [{ n (its number), from, to (bars, counted from 0) }]
+  function partChoices(score) {
+    const n = score.measures.length, at = [];
+    score.measures.forEach((m, k) => { if (m.chorus) at.push({ n: m.chorus.n, from: k }); });
+    if (!at.length) return score.measures.map((_, k) => ({ n: k + 1, from: k, to: k + 1 }));
+    at.forEach((c, i) => { c.to = i + 1 < at.length ? at[i + 1].from : n; });
+    at[0].from = 0; // (an intro goes with the first chorus)
+    return at;
+  }
+  const partKeys = score => (score.measures.some(m => m.chorus) ? ['chorusFrom', 'chorusTo'] : ['barFrom', 'barTo']);
+  function partOf(score) {
+    const all = { from: 0, to: score.measures.length }, [a, b] = partKeys(score);
+    if (!PROJECT || !all.to || !params[b]) return all;
+    const list = partChoices(score), last = list.length - 1, i = list.findIndex(c => c.n >= params[a]), j = list.findIndex(c => c.n >= params[b]);
+    const from = i < 0 ? last : i, to = j < 0 ? last : j;
+    return { from: list[from].from, to: list[Math.max(from, to)].to };
+  }
+  function syncPart(score) {
+    const list = PROJECT ? partChoices(score) : [], [a, b] = partKeys(score), part = state.part;
+    $('part-bar').hidden = !list.length;
+    if (!list.length) return;
+    $('part-label').textContent = a === 'chorusFrom' ? 'Choruses' : 'Bars';
+    const now = [list.find(c => c.to > part.from), list.find(c => c.to >= part.to)];
+    [$('part-from'), $('part-to')].forEach((sel, k) => {
+      if (sel.options.length !== list.length || +sel.options[0].value !== list[0].n) sel.replaceChildren(...list.map(c => new Option(c.n, c.n)));
+      sel.value = String(now[k].n);
+      sel.onchange = () => {
+        let from = +$('part-from').value, to = +$('part-to').value;
+        if (from > to) { if (k) from = to; else to = from; }
+        const all = from === list[0].n && to === list[list.length - 1].n; // (then also what an edit adds later)
+        params[a] = all ? 0 : from;
+        params[b] = all ? 0 : to;
+        saveParams();
+        schedule();
+      };
+    });
+    const bars = part.to - part.from, whole = bars === score.measures.length;
+    $('part-note').textContent = whole ? `The whole recording, ${bars} bars` : `${bars} of ${score.measures.length} bars go in the sheet. Your corrections in the others are kept.`;
   }
 
   // "@1:23" for every so many bars (params.timeEvery), counted from the bar each chorus
@@ -1302,12 +1351,12 @@
     }
     const gen = ++renderGen;
     const sc = state.result.score;
-    const n = sc.measures.length;
+    const n = state.part.to;
     const want = [];
-    for (let from = 0; from < n; from += CHUNK_BARS) {
+    for (let from = state.part.from; from < n; from += CHUNK_BARS) {
       const to = Math.min(n, from + CHUNK_BARS), times = [];
       for (let k = from; k < to; k++) if (state.xmlMeta.times[k]) times.push([k - from, state.xmlMeta.times[k]]);
-      const xml = NT.toMusicXML(sc, state.xmlParams, state.xmlMeta, { from, to });
+      const xml = NT.toMusicXML(sc, state.xmlParams, state.xmlMeta, { from, to }, state.part);
       want.push({ from, to, times, xml, key: xml + JSON.stringify(times) });
     }
     if (!chunks.length) sheetEl.innerHTML = '';
@@ -1367,8 +1416,9 @@
   function moveSheetCursor(t) {
     if (!state.result || !chunks.length) return;
     const sc = state.result.score;
-    const beat = sc.beatMap.timeToBeat(t + params.timingOffsetMs / 1000) - sc.barStartBeat;
+    const part = state.part, beat = sc.beatMap.timeToBeat(t + params.timingOffsetMs / 1000) - sc.barStartBeat - part.from * sc.bpb;
     const span = CHUNK_BARS * sc.bpb;
+    if ((part.from && beat < -0.02) || (part.to < sc.measures.length && beat >= (part.to - part.from) * sc.bpb)) { hideSheetCursor(); return; } // (not in the sheet)
     const ci = Math.max(0, Math.min(chunks.length - 1, Math.floor(beat / span)));
     const c = chunks[ci];
     if (!c || !c.osmd || c.xml === null || !c.stamps.length) return;
@@ -1696,6 +1746,15 @@
       const m = r.pitch[f];
       if (Number.isNaN(m)) continue;
       g.fillRect(X(f / fps) - 1, Y(m) + rowH / 2 - 1, 2, 2);
+    }
+    // what doesn't go in the sheet, dimmed
+    if (state.part) {
+      const at = k => X(sc.beatMap.beatToTime(sc.barStartBeat + k * sc.bpb) - off), w = roll.clientWidth;
+      g.fillStyle = COLORS.bg;
+      g.globalAlpha = 0.6;
+      if (state.part.from) g.fillRect(0, 0, Math.max(0, Math.min(w, at(state.part.from))), h);
+      if (state.part.to < sc.measures.length) { const x = Math.max(0, at(state.part.to)); if (x < w) g.fillRect(x, 0, w - x, h); }
+      g.globalAlpha = 1;
     }
     // playhead
     if (playPos >= t0 && playPos <= t1) {
@@ -2891,7 +2950,7 @@
     for (const k in params) if (k in DEFAULTS && params[k] !== base[k]) p[k] = params[k];
     return { params: p, edits: Array.from(state.edits.entries()), added: state.added, barlines: state.barlines, barOrigin: state.barOrigin, lead: state.lead, seed: state.seed };
   }
-  // the score, and where each of its bars is in the recording
+  // the score, where each bar of the recording is, and which of them are in the score
   function written() {
     const sc = state.result && state.result.score;
     if (!sc || !sc.measures.length) return null;
@@ -2900,7 +2959,8 @@
       const t = Math.round((sc.beatMap.beatToTime(sc.barStartBeat + k * sc.bpb) - off) * 1000) / 1000;
       if (!sync.length || t > sync[sync.length - 1].t) sync.push({ q: k * sc.bpb, t });
     }
-    return { xml: state.xml, sync };
+    const { from, to } = state.part, n = sc.measures.length;
+    return { xml: state.xml, sync, part: from || to < n ? { from, bars: n, beats: sc.bpb } : null };
   }
   $('chart-input').onchange = e => { if (e.target.files[0]) loadChart(e.target.files[0]); e.target.value = ''; };
   const isChartFile = f => /\.(musicxml|xml|mxl)$/i.test(f.name);

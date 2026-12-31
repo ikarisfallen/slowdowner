@@ -35,8 +35,9 @@ Slowdowner or Music Speed Changer.
   `Songbook` folder of your Drive (filled by `cellobass-tools-utils/songbook`), each with its own files:
   chords, head, basslines, solos. *Add…* takes a MusicXML file instead.
 - **One sheet per project**: line the chords up with the recording (*Sync*, then *Done*) and they become the
-  project's own sheet: as long as the recording, the form written out chorus after chorus, the bars empty.
-  Transcribing writes the notes into that same sheet, and *Export* gives it as one MusicXML file to print.
+  project's own sheet: the form once, short enough to print. On screen it goes on, chorus after chorus, to the
+  end of the recording. Transcribing writes the notes into that same sheet, only the choruses you pick, and
+  *Export* gives it as one MusicXML file; along the recording the other choruses show just their chords.
   *Score | Chords* over the music only changes how it is shown: the staff, or an even grid of just the chords
   (up to 16 bars to a line, with its own bars-per-line setting). *Replace chords…* puts other chords in; the
   notes and the places of the bars stay. A file with notes of its own (a head, a written bass line) is shown
@@ -46,7 +47,9 @@ Slowdowner or Music Speed Changer.
 - **Count-in**: with a loop on, four beats before the first time through and before every repeat.
 - **Notes written from the sound** (on a computer): *Transcribe* next to the sheet music takes one stem
   (the bass, or another that plays one note at a time), writes down its notes with the project's chords
-  and sync points, and lets you correct them. *Save to project* puts them in the project's sheet. A second
+  and sync points, and lets you correct them. *Choruses* (without chords: *Bars*) picks what goes in the sheet:
+  a new one starts with the first chorus, and corrections in the others are kept. *Save to project* puts them in
+  the project's sheet. A second
   stem gets a sheet of its own with the same chords; buttons over the music then switch between the two.
   *Time in the recording* (Parameters, Notation) writes a small `@1:23` above every so many bars.
 
@@ -135,8 +138,8 @@ Scopes are `drive.readonly` (to see files you put there yourself, and the songbo
   writes each project.json, and makes folders for loose songs.
 - `src/together.js` — one project changed on two devices: markers, loops and settings are brought
   together part by part, against what both had before. Only the same setting changed on both: the later one.
-- `src/sheets.js` — a project's sheets, and which is on show. `src/onesheet.js` writes the chords out over the
-  whole recording, and puts other chords in a sheet that has notes.
+- `src/sheets.js` — a project's sheets, and which is on show. `src/onesheet.js` puts the bars that
+  aren't in the file around those that are, for show, and other chords in a sheet that has notes.
 - `src/chordgrid.js` — draws a sheet that has only chords.
 - `transcribe.html`, `src/transcribe/` — the transcriber, a page of its own. `main.js` ties it to the
   project; the rest came from the Bassline Transcriber (plain scripts on `window.BT`). Opened without a
